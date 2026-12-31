@@ -1,0 +1,1248 @@
+name: Build Daily Quest Android APK
+
+on:
+push:
+branches: [ main, master ]
+workflow_dispatch:
+
+jobs:
+build-apk:
+runs-on: ubuntu-latest
+
+steps:
+  - name: 1. Checkout repository
+    uses: actions/checkout@v4
+
+  - name: 2. Set up JDK 17
+    uses: actions/setup-java@v4
+    with:
+      distribution: 'temurin'
+      java-version: '17'
+
+  - name: 3. Set up Gradle 8.7
+    uses: gradle/actions/setup-gradle@v4
+    with:
+      gradle-version: '8.7'
+
+  - name: 4. Ensure Android SDK 34 & Build Tools
+    run: |
+      yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0"
+
+  - name: 5. Generate Android App Project & Bundle Web App
+    run: |
+      mkdir -p android-app/app/src/main/java/com/quest/daily
+      mkdir -p android-app/app/src/main/assets
+      mkdir -p android-app/app/src/main/res/mipmap-xxhdpi
+
+      # Copy existing HTML into Android assets (supports index.html or vacation_schedule.html)
+      if [ -f "index.html" ]; then
+        cp index.html android-app/app/src/main/assets/index.html
+      elif [ -f "vacation_schedule.html" ]; then
+        cp vacation_schedule.html android-app/app/src/main/assets/index.html
+      else
+        FIRST_HTML=$(find . -maxdepth 2 -name "*.html" ! -path "./android-app/*" | head -n 1)
+        if [ -z "$FIRST_HTML" ]; then
+          echo "ERROR: No HTML file found in repository!"
+          exit 1
+        fi
+        cp "$FIRST_HTML" android-app/app/src/main/assets/index.html
+      fi
+
+      # Copy cute apple-touch-icon.png if uploaded, otherwise generate a cute Minecraft Grass Block icon PNG
+      if [ -f "apple-touch-icon.png" ]; then
+        cp apple-touch-icon.png android-app/app/src/main/res/mipmap-xxhdpi/ic_launcher.png
+        cp apple-touch-icon.png android-app/app/src/main/res/mipmap-xxhdpi/ic_launcher_round.png
+      else
+        python3 - << 'PYEOF'
+      import struct, zlib
+
+      W = H = 192
+      u = W // 16
+      img = [[(125, 211, 252, 255) for _ in range(W)] for _ in range(H)]
+
+      def rect(gx, gy, gw, gh, rgba):
+          x0, y0 = int(gx * u), int(gy * u)
+          x1, y1 = min(W, int((gx + gw) * u)), min(H, int((gy + gh) * u))
+          for y in range(y0, y1):
+              for x in range(x0, x1):
+                  img[y][x] = rgba
+
+      # Clouds
+      rect(1, 2, 4, 1.5, (255, 255, 255, 255))
+      rect(11, 2.5, 4, 1.5, (255, 255, 255, 255))
+      # Block outline
+      rect(2, 4, 12, 11, (38, 23, 11, 255))
+      # Dirt
+      rect(3, 8, 10, 6, (138, 90, 50, 255))
+      # Grass top
+      rect(3, 5, 10, 3, (94, 168, 50, 255))
+      rect(3, 5, 10, 1, (132, 219, 75, 255))
+      rect(3, 8, 2, 1, (94, 168, 50, 255))
+      rect(6, 8, 3, 1.4, (78, 145, 40, 255))
+      rect(11, 8, 2, 1, (94, 168, 50, 255))
+      # Cute eyes & blush & smile
+      rect(4.5, 10, 2, 2, (28, 25, 23, 255))
+      rect(4.5, 10, 0.9, 0.9, (255, 255, 255, 255))
+      rect(9.5, 10, 2, 2, (28, 25, 23, 255))
+      rect(9.5, 10, 0.9, 0.9, (255, 255, 255, 255))
+      rect(3.5, 12, 1.5, 1, (251, 113, 133, 255))
+      rect(11, 12, 1.5, 1, (251, 113, 133, 255))
+      rect(6.8, 12, 2.4, 0.9, (38, 23, 11, 255))
+      # Golden star
+      rect(11.5, 1, 2, 4, (245, 158, 11, 255))
+      rect(10.5, 2, 4, 2, (245, 158, 11, 255))
+      rect(12, 2, 1, 2, (253, 224, 71, 255))
+
+      raw = b''.join(b'\x00' + b''.join(bytes(px) for px in row) for row in img)
+
+      def chunk(tag, data):
+          return struct.pack('!I', len(data)) + tag + data + struct.pack('!I', zlib.crc32(tag + data) & 0xffffffff)
+
+      png = (
+          b'\x89PNG\r\n\x1a\n'
+          + chunk(b'IHDR', struct.pack('!IIBBBBB', W, H, 8, 6, 0, 0, 0))
+          + chunk(b'IDAT', zlib.compress(raw, 9))
+          + chunk(b'IEND', b'')
+      )
+      for out_name in ('ic_launcher.png', 'ic_launcher_round.png'):
+          with open(f'android-app/app/src/main/res/mipmap-xxhdpi/{out_name}', 'wb') as f:
+              f.write(png)
+      PYEOF
+      fi
+
+      cat << 'EOF' > android-app/settings.gradle
+      pluginManagement {
+          repositories {
+              google()
+              mavenCentral()
+              gradlePluginPortal()
+          }
+      }
+      dependencyResolutionManagement {
+          repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+          repositories {
+              google()
+              mavenCentral()
+          }
+      }
+      rootProject.name = "DailyQuestApp"
+      include ':app'
+      EOF
+
+      cat << 'EOF' > android-app/gradle.properties
+      org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+      android.useAndroidX=true
+      kotlin.code.style=official
+      android.nonTransitiveRClass=true
+      EOF
+
+      cat << 'EOF' > android-app/build.gradle
+      plugins {
+          id 'com.android.application' version '8.5.2' apply false
+          id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+      }
+      EOF
+
+      cat << 'EOF' > android-app/app/build.gradle
+      plugins {
+          id 'com.android.application'
+          id 'org.jetbrains.kotlin.android'
+      }
+
+      android {
+          namespace 'com.quest.daily'
+          compileSdk 34
+
+          defaultConfig {
+              applicationId 'com.quest.daily'
+              minSdk 26
+              targetSdk 34
+              versionCode 1
+              versionName '1.0'
+          }
+
+          buildTypes {
+              release {
+                  minifyEnabled false
+              }
+          }
+
+          compileOptions {
+              sourceCompatibility JavaVersion.VERSION_17
+              targetCompatibility JavaVersion.VERSION_17
+          }
+
+          kotlinOptions {
+              jvmTarget = '17'
+          }
+      }
+
+      dependencies {
+          implementation 'androidx.webkit:webkit:1.11.0'
+      }
+      EOF
+
+      cat << 'EOF' > android-app/app/src/main/AndroidManifest.xml
+      <?xml version="1.0" encoding="utf-8"?>
+      <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+          <uses-permission android:name="android.permission.INTERNET" />
+          <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+          <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+          <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+          <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+          <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+          <application
+              android:allowBackup="true"
+              android:icon="@mipmap/ic_launcher"
+              android:roundIcon="@mipmap/ic_launcher_round"
+              android:label="일일 퀘스트"
+              android:supportsRtl="true"
+              android:usesCleartextTraffic="true"
+              android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+
+              <activity
+                  android:name=".MainActivity"
+                  android:exported="true"
+                  android:screenOrientation="sensorLandscape"
+                  android:configChanges="orientation|screenSize|keyboardHidden">
+                  <intent-filter>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent-filter>
+              </activity>
+
+              <service
+                  android:name=".FloatingTimerService"
+                  android:exported="false"
+                  android:foregroundServiceType="specialUse">
+                  <property
+                      android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                      android:value="Floating study reward countdown timer overlay on top of YouTube" />
+              </service>
+          </application>
+      </manifest>
+      EOF
+
+      cat << 'EOF' > android-app/app/src/main/java/com/quest/daily/MainActivity.kt
+      package com.quest.daily
+
+      import android.Manifest
+      import android.annotation.SuppressLint
+      import android.app.Activity
+      import android.app.AlertDialog
+      import android.content.Intent
+      import android.content.pm.PackageManager
+      import android.net.Uri
+      import android.os.Build
+      import android.os.Bundle
+      import android.os.Message
+      import android.provider.Settings
+      import android.view.View
+      import android.view.WindowManager
+      import android.webkit.JavascriptInterface
+      import android.webkit.WebChromeClient
+      import android.webkit.WebResourceRequest
+      import android.webkit.WebResourceResponse
+      import android.webkit.WebView
+      import android.webkit.WebViewClient
+      import androidx.webkit.WebViewAssetLoader
+
+      class MainActivity : Activity() {
+
+          private lateinit var webView: WebView
+          private var overlayPromptShown = false
+
+          @SuppressLint("SetJavaScriptEnabled")
+          override fun onCreate(savedInstanceState: Bundle?) {
+              super.onCreate(savedInstanceState)
+
+              window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+              applyImmersiveFullscreen()
+
+              webView = WebView(this)
+              setContentView(webView)
+
+              val assetLoader = WebViewAssetLoader.Builder()
+                  .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+                  .build()
+
+              webView.settings.apply {
+                  javaScriptEnabled = true
+                  domStorageEnabled = true
+                  databaseEnabled = true
+                  mediaPlaybackRequiresUserGesture = false
+                  javaScriptCanOpenWindowsAutomatically = true
+                  setSupportMultipleWindows(true)
+                  allowFileAccess = true
+              }
+
+              webView.addJavascriptInterface(AndroidQuestBridge(), "AndroidQuestBridge")
+
+              webView.webViewClient = object : WebViewClient() {
+                  override fun shouldInterceptRequest(
+                      view: WebView,
+                      request: WebResourceRequest
+                  ): WebResourceResponse? {
+                      return assetLoader.shouldInterceptRequest(request.url)
+                  }
+
+                  override fun shouldOverrideUrlLoading(
+                      view: WebView,
+                      request: WebResourceRequest
+                  ): Boolean {
+                      val url = request.url.toString()
+                      if (url.startsWith("https://appassets.androidplatform.net/")) {
+                          return false
+                      }
+                      openExternalBrowserOrApp(url)
+                      return true
+                  }
+              }
+
+              webView.webChromeClient = object : WebChromeClient() {
+                  override fun onCreateWindow(
+                      view: WebView?,
+                      isDialog: Boolean,
+                      isUserGesture: Boolean,
+                      resultMsg: Message?
+                  ): Boolean {
+                      val tempWebView = WebView(this@MainActivity)
+                      tempWebView.webViewClient = object : WebViewClient() {
+                          override fun shouldOverrideUrlLoading(
+                              v: WebView,
+                              request: WebResourceRequest
+                          ): Boolean {
+                              openExternalBrowserOrApp(request.url.toString())
+                              return true
+                          }
+                      }
+                      val transport = resultMsg?.obj as? WebView.WebViewTransport
+                      transport?.webView = tempWebView
+                      resultMsg?.sendToTarget()
+                      return true
+                  }
+              }
+
+              FloatingTimerService.onTimerStopped = {
+                  runOnUiThread {
+                      webView.evaluateJavascript(
+                          "window.onAndroidOverlayStopped && window.onAndroidOverlayStopped();",
+                          null
+                      )
+                  }
+              }
+
+              webView.loadUrl("https://appassets.androidplatform.net/assets/index.html")
+
+              requestNotificationPermissionIfNeeded()
+              checkOverlayPermissionFirstTime()
+          }
+
+          override fun onResume() {
+              super.onResume()
+              applyImmersiveFullscreen()
+              webView.evaluateJavascript(
+                  "window.onAndroidPermissionRefresh && window.onAndroidPermissionRefresh();",
+                  null
+              )
+          }
+
+          override fun onDestroy() {
+              FloatingTimerService.onTimerStopped = null
+              super.onDestroy()
+          }
+
+          @Suppress("DEPRECATION")
+          private fun applyImmersiveFullscreen() {
+              window.decorView.systemUiVisibility = (
+                  View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                      or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                      or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                      or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                      or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                      or View.SYSTEM_UI_FLAG_FULLSCREEN
+              )
+          }
+
+          private fun requestNotificationPermissionIfNeeded() {
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                  if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+                  }
+              }
+          }
+
+          private fun checkOverlayPermissionFirstTime() {
+              if (!Settings.canDrawOverlays(this) && !overlayPromptShown) {
+                  overlayPromptShown = true
+                  AlertDialog.Builder(this)
+                      .setTitle("🎬 유튜브 위 타이머 권한 안내")
+                      .setMessage("아이가 유튜브를 보는 동안 화면 상단에 타이머를 띄우고, 시간이 끝나면 화면을 잠그려면 '다른 앱 위에 표시' 권한을 허용해 주세요!")
+                      .setPositiveButton("권한 허용하러 가기") { _, _ ->
+                          openOverlayPermissionSettings()
+                      }
+                      .setNegativeButton("나중에", null)
+                      .show()
+              }
+          }
+
+          private fun openOverlayPermissionSettings() {
+              try {
+                  val intent = Intent(
+                      Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                      Uri.parse("package:$packageName")
+                  )
+                  startActivity(intent)
+              } catch (_: Exception) {
+              }
+          }
+
+          private fun openExternalBrowserOrApp(url: String) {
+              try {
+                  val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  }
+                  startActivity(intent)
+              } catch (_: Exception) {
+              }
+          }
+
+          inner class AndroidQuestBridge {
+
+              @JavascriptInterface
+              fun isAndroidApp(): Boolean = true
+
+              @JavascriptInterface
+              fun hasOverlayPermission(): Boolean {
+                  return Settings.canDrawOverlays(this@MainActivity)
+              }
+
+              @JavascriptInterface
+              fun requestOverlayPermission() {
+                  runOnUiThread {
+                      openOverlayPermissionSettings()
+                  }
+              }
+
+              @JavascriptInterface
+              fun openExternalUrl(url: String) {
+                  runOnUiThread {
+                      openExternalBrowserOrApp(url)
+                  }
+              }
+
+              @JavascriptInterface
+              fun startOverlayTimer(
+                  watchSec: Int,
+                  graceSec: Int,
+                  lockSec: Int,
+                  warnPopupSec: Int,
+                  isTest: Boolean
+              ) {
+                  runOnUiThread {
+                      if (!Settings.canDrawOverlays(this@MainActivity)) {
+                          openOverlayPermissionSettings()
+                          return@runOnUiThread
+                      }
+                      val intent = Intent(this@MainActivity, FloatingTimerService::class.java).apply {
+                          action = FloatingTimerService.ACTION_START
+                          putExtra(FloatingTimerService.EXTRA_WATCH_SEC, watchSec)
+                          putExtra(FloatingTimerService.EXTRA_GRACE_SEC, graceSec)
+                          putExtra(FloatingTimerService.EXTRA_LOCK_SEC, lockSec)
+                          putExtra(FloatingTimerService.EXTRA_WARN_POPUP_SEC, warnPopupSec)
+                          putExtra(FloatingTimerService.EXTRA_IS_TEST, isTest)
+                      }
+                      startForegroundService(intent)
+                  }
+              }
+
+              @JavascriptInterface
+              fun stopOverlayTimer() {
+                  runOnUiThread {
+                      val intent = Intent(this@MainActivity, FloatingTimerService::class.java).apply {
+                          action = FloatingTimerService.ACTION_STOP
+                      }
+                      startService(intent)
+                  }
+              }
+          }
+      }
+      EOF
+
+      cat << 'EOF' > android-app/app/src/main/java/com/quest/daily/FloatingTimerService.kt
+      package com.quest.daily
+
+      import android.app.Notification
+      import android.app.NotificationChannel
+      import android.app.NotificationManager
+      import android.app.PendingIntent
+      import android.app.Service
+      import android.content.Context
+      import android.content.Intent
+      import android.content.pm.ServiceInfo
+      import android.graphics.Color
+      import android.graphics.PixelFormat
+      import android.graphics.Typeface
+      import android.graphics.drawable.GradientDrawable
+      import android.media.AudioManager
+      import android.media.ToneGenerator
+      import android.os.Build
+      import android.os.Handler
+      import android.os.IBinder
+      import android.os.Looper
+      import android.provider.Settings
+      import android.util.TypedValue
+      import android.view.Gravity
+      import android.view.KeyEvent
+      import android.view.View
+      import android.view.WindowManager
+      import android.widget.Button
+      import android.widget.FrameLayout
+      import android.widget.GridLayout
+      import android.widget.LinearLayout
+      import android.widget.TextView
+      import kotlin.math.ceil
+      import kotlin.math.max
+
+      class FloatingTimerService : Service() {
+
+          companion object {
+              const val ACTION_START = "com.quest.daily.ACTION_START_TIMER"
+              const val ACTION_STOP = "com.quest.daily.ACTION_STOP_TIMER"
+              const val EXTRA_WATCH_SEC = "watchSec"
+              const val EXTRA_GRACE_SEC = "graceSec"
+              const val EXTRA_LOCK_SEC = "lockSec"
+              const val EXTRA_WARN_POPUP_SEC = "warnPopupSec"
+              const val EXTRA_IS_TEST = "isTest"
+
+              private const val CHANNEL_ID = "daily_quest_timer_channel"
+              private const val NOTIFICATION_ID = 4201
+
+              var onTimerStopped: (() -> Unit)? = null
+          }
+
+          private lateinit var windowManager: WindowManager
+          private val handler = Handler(Looper.getMainLooper())
+          private var toneGenerator: ToneGenerator? = null
+
+          // Overlay Views
+          private var pillView: LinearLayout? = null
+          private var pillText: TextView? = null
+          private var pillBg: GradientDrawable? = null
+
+          private var warningView: LinearLayout? = null
+          private var warningSubText: TextView? = null
+
+          private var lockView: FrameLayout? = null
+          private var lockCountdownText: TextView? = null
+          private var lockCloseButton: Button? = null
+          private var mainLockBox: LinearLayout? = null
+          private var parentUnlockBox: LinearLayout? = null
+          private var parentQuestionText: TextView? = null
+          private var parentInputText: TextView? = null
+          private var parentErrorText: TextView? = null
+
+          // Timer State
+          private var watchEndTime: Long = 0L
+          private var finalEndTime: Long = 0L
+          private var unlockTime: Long = 0L
+          private var warnPopupSec: Int = 20
+          private var warningShownAt: Long = 0L
+          private var overtimeStarted: Boolean = false
+          private var lastAlarmBeepAt: Long = 0L
+
+          // Parent Unlock Math State
+          private var mathAnswer: Int = 0
+          private var mathTyped: String = ""
+
+          private val tickRunnable = object : Runnable {
+              override fun run() {
+                  updateOverlayTick()
+                  handler.postDelayed(this, 500L)
+              }
+          }
+
+          override fun onCreate() {
+              super.onCreate()
+              windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+              toneGenerator = try {
+                  ToneGenerator(AudioManager.STREAM_ALARM, 90)
+              } catch (_: Exception) {
+                  null
+              }
+              createNotificationChannel()
+          }
+
+          override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+              val notification = buildNotification("🎬 자유 영상 타이머가 실행 중입니다")
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                  startForeground(
+                      NOTIFICATION_ID,
+                      notification,
+                      ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                  )
+              } else {
+                  startForeground(NOTIFICATION_ID, notification)
+              }
+
+              if (intent?.action == ACTION_STOP) {
+                  stopSelf()
+                  return START_NOT_STICKY
+              }
+
+              if (!Settings.canDrawOverlays(this)) {
+                  stopSelf()
+                  return START_NOT_STICKY
+              }
+
+              val watchSec = max(1, intent?.getIntExtra(EXTRA_WATCH_SEC, 1800) ?: 1800)
+              val graceSec = max(1, intent?.getIntExtra(EXTRA_GRACE_SEC, 300) ?: 300)
+              val lockSec = max(1, intent?.getIntExtra(EXTRA_LOCK_SEC, 300) ?: 300)
+              warnPopupSec = max(2, intent?.getIntExtra(EXTRA_WARN_POPUP_SEC, 20) ?: 20)
+
+              val now = System.currentTimeMillis()
+              watchEndTime = now + watchSec * 1000L
+              finalEndTime = watchEndTime + graceSec * 1000L
+              unlockTime = finalEndTime + lockSec * 1000L
+              warningShownAt = 0L
+              overtimeStarted = false
+              lastAlarmBeepAt = 0L
+
+              removeAllOverlays()
+              showTopTimerPill()
+
+              handler.removeCallbacks(tickRunnable)
+              handler.post(tickRunnable)
+
+              return START_STICKY
+          }
+
+          override fun onDestroy() {
+              handler.removeCallbacksAndMessages(null)
+              removeAllOverlays()
+              try {
+                  toneGenerator?.release()
+              } catch (_: Exception) {
+              }
+              toneGenerator = null
+              onTimerStopped?.invoke()
+              super.onDestroy()
+          }
+
+          override fun onBind(intent: Intent?): IBinder? = null
+
+          private fun dp(value: Int): Int {
+              return TypedValue.applyDimension(
+                  TypedValue.COMPLEX_UNIT_DIP,
+                  value.toFloat(),
+                  resources.displayMetrics
+              ).toInt()
+          }
+
+          private fun formatMMSS(ms: Long): String {
+              val sec = max(0, ceil(ms / 1000.0).toInt())
+              val m = sec / 60
+              val s = sec % 60
+              return String.format("%02d:%02d", m, s)
+          }
+
+          private fun createNotificationChannel() {
+              val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+              val channel = NotificationChannel(
+                  CHANNEL_ID,
+                  "일일 퀘스트 자유 영상 타이머",
+                  NotificationManager.IMPORTANCE_LOW
+              ).apply {
+                  description = "유튜브 시청 중 상단 타이머를 유지합니다."
+              }
+              manager.createNotificationChannel(channel)
+          }
+
+          private fun buildNotification(content: String): Notification {
+              val openIntent = Intent(this, MainActivity::class.java).apply {
+                  flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+              }
+              val pendingIntent = PendingIntent.getActivity(
+                  this,
+                  0,
+                  openIntent,
+                  PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+              )
+
+              return Notification.Builder(this, CHANNEL_ID)
+                  .setContentTitle("일일 퀘스트 · 자유 영상 타이머")
+                  .setContentText(content)
+                  .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                  .setContentIntent(pendingIntent)
+                  .setOngoing(true)
+                  .build()
+          }
+
+          private fun makeBlockDrawable(fillColor: Int, strokeColor: Int, strokeDp: Int = 3, radiusDp: Int = 12): GradientDrawable {
+              return GradientDrawable().apply {
+                  setColor(fillColor)
+                  setStroke(dp(strokeDp), strokeColor)
+                  cornerRadius = dp(radiusDp).toFloat()
+              }
+          }
+
+          // ----------------------------------------------------------
+          // OVERLAY 1: Top Floating Timer Pill (Pass-Through Touch, Kid Cannot Close)
+          // ----------------------------------------------------------
+          private fun showTopTimerPill() {
+              if (pillView != null) return
+
+              val bg = makeBlockDrawable(
+                  fillColor = Color.parseColor("#E61C2420"),
+                  strokeColor = Color.parseColor("#2EE86C"),
+                  strokeDp = 3,
+                  radiusDp = 14
+              )
+              pillBg = bg
+
+              val container = LinearLayout(this).apply {
+                  orientation = LinearLayout.HORIZONTAL
+                  gravity = Gravity.CENTER
+                  background = bg
+                  setPadding(dp(16), dp(7), dp(16), dp(7))
+                  elevation = dp(8).toFloat()
+              }
+
+              val tv = TextView(this).apply {
+                  text = "🎬 자유영상 30:00"
+                  setTextColor(Color.WHITE)
+                  setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                  typeface = Typeface.DEFAULT_BOLD
+                  setShadowLayer(3f, 0f, 2f, Color.BLACK)
+              }
+              pillText = tv
+              container.addView(tv)
+
+              val params = WindowManager.LayoutParams(
+                  WindowManager.LayoutParams.WRAP_CONTENT,
+                  WindowManager.LayoutParams.WRAP_CONTENT,
+                  WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                  WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                      or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                      or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                      or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                  PixelFormat.TRANSLUCENT
+              ).apply {
+                  gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                  y = dp(10)
+              }
+
+              pillView = container
+              try {
+                  windowManager.addView(container, params)
+              } catch (_: Exception) {
+                  pillView = null
+              }
+          }
+
+          // ----------------------------------------------------------
+          // OVERLAY 2: Stage 1 Warning Banner (30분 경과 -> 20초간 표시 후 자동 사라짐)
+          // ----------------------------------------------------------
+          private fun showWarningBanner() {
+              if (warningView != null) return
+
+              val container = LinearLayout(this).apply {
+                  orientation = LinearLayout.VERTICAL
+                  gravity = Gravity.CENTER_HORIZONTAL
+                  background = makeBlockDrawable(
+                      fillColor = Color.parseColor("#F24A3208"),
+                      strokeColor = Color.parseColor("#FFD93B"),
+                      strokeDp = 4,
+                      radiusDp = 16
+                  )
+                  setPadding(dp(22), dp(14), dp(22), dp(14))
+                  elevation = dp(12).toFloat()
+              }
+
+              val title = TextView(this).apply {
+                  text = "⏰ 5분 후 자유 영상 시간이 종료됩니다."
+                  setTextColor(Color.parseColor("#FEF08A"))
+                  setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                  typeface = Typeface.DEFAULT_BOLD
+                  gravity = Gravity.CENTER
+              }
+
+              val sub = TextView(this).apply {
+                  text = "시청 중인 영상을 마무리할 준비를 해 주세요! (${warnPopupSec}초 후 닫힘)"
+                  setTextColor(Color.WHITE)
+                  setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                  setPadding(0, dp(4), 0, 0)
+                  gravity = Gravity.CENTER
+              }
+              warningSubText = sub
+
+              container.addView(title)
+              container.addView(sub)
+
+              val params = WindowManager.LayoutParams(
+                  WindowManager.LayoutParams.WRAP_CONTENT,
+                  WindowManager.LayoutParams.WRAP_CONTENT,
+                  WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                  WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                      or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                      or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                      or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                  PixelFormat.TRANSLUCENT
+              ).apply {
+                  gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                  y = dp(64)
+              }
+
+              warningView = container
+              try {
+                  windowManager.addView(container, params)
+              } catch (_: Exception) {
+                  warningView = null
+              }
+          }
+
+          private fun removeWarningBanner() {
+              warningView?.let {
+                  try {
+                      windowManager.removeView(it)
+                  } catch (_: Exception) {
+                  }
+              }
+              warningView = null
+              warningSubText = null
+          }
+
+          // ----------------------------------------------------------
+          // OVERLAY 3: Stage 2 Full-Screen Blocking Lock Overlay (5분 후 닫기 + 학부모 키패드 해제)
+          // ----------------------------------------------------------
+          private fun showFullScreenLockOverlay() {
+              if (lockView != null) return
+
+              val root = object : FrameLayout(this) {
+                  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                      if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                          return true
+                      }
+                      return super.dispatchKeyEvent(event)
+                  }
+              }.apply {
+                  setBackgroundColor(Color.parseColor("#F50C0C0C"))
+                  isFocusableInTouchMode = true
+              }
+
+              // Main Overtime Card
+              val card = LinearLayout(this).apply {
+                  orientation = LinearLayout.VERTICAL
+                  gravity = Gravity.CENTER_HORIZONTAL
+                  background = makeBlockDrawable(
+                      fillColor = Color.parseColor("#2A2A2E"),
+                      strokeColor = Color.parseColor("#EF4444"),
+                      strokeDp = 4,
+                      radiusDp = 20
+                  )
+                  setPadding(dp(32), dp(26), dp(32), dp(26))
+              }
+              mainLockBox = card
+
+              val iconTv = TextView(this).apply {
+                  text = "🛑"
+                  setTextSize(TypedValue.COMPLEX_UNIT_SP, 48f)
+                  gravity = Gravity.CENTER
+              }
+
+              val titleTv = TextView(this).apply {
+                  text = "자유 영상 시간이 종료되었습니다."
+                  setTextColor(Color.parseColor("#F87171"))
+                  setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
+                  typeface = Typeface.DEFAULT_BOLD
+                  gravity = Gravity.CENTER
+                  setPadding(0, dp(8), 0, dp(8))
+              }
+
+              val descTv = TextView(this).apply {
+                  text = "약속한 시청 시간이 모두 끝났어요! 눈을 쉬어 주고 태블릿을 내려놓아요."
+                  setTextColor(Color.parseColor("#E7E5E4"))
+                  setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                  gravity = Gravity.CENTER
+                  setPadding(0, 0, 0, dp(16))
+              }
+
+              val timerBox = LinearLayout(this).apply {
+                  orientation = LinearLayout.VERTICAL
+                  gravity = Gravity.CENTER_HORIZONTAL
+                  background = makeBlockDrawable(
+                      fillColor = Color.parseColor("#141416"),
+                      strokeColor = Color.parseColor("#7F1D1D"),
+                      strokeDp = 2,
+                      radiusDp = 12
+                  )
+                  setPadding(dp(24), dp(12), dp(24), dp(12))
+              }
+
+              val timerLabel = TextView(this).apply {
+                  text = "화면 닫기 잠금 해제까지 남은 시간"
+                  setTextColor(Color.parseColor("#D6D3D1"))
+                  setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                  gravity = Gravity.CENTER
+              }
+
+              val countdownTv = TextView(this).apply {
+                  text = "05:00"
+                  setTextColor(Color.parseColor("#FCD34D"))
+                  setTextSize(TypedValue.COMPLEX_UNIT_SP, 36f)
+                  typeface = Typeface.MONOSPACE
+                  gravity = Gravity.CENTER
+                  setPadding(0, dp(4), 0, 0)
+              }
+              lockCountdownText = countdownTv
+              timerBox.addView(timerLabel)
+              timerBox.addView(countdownTv)
+
+              val btnRow = LinearLayout(this).apply {
+                  orientation = LinearLayout.HORIZONTAL
+                  gravity = Gravity.CENTER
+                  setPadding(0, dp(20), 0, 0)
+              }
+
+              val closeBtn = Button(this).apply {
+                  text = "🔒 05:00 후 닫기 가능"
+                  isEnabled = false
+                  alpha = 0.45f
+                  setTextColor(Color.parseColor("#052E16"))
+                  setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                  typeface = Typeface.DEFAULT_BOLD
+                  background = makeBlockDrawable(
+                      fillColor = Color.parseColor("#22C55E"),
+                      strokeColor = Color.parseColor("#14532D"),
+                      strokeDp = 3,
+                      radiusDp = 12
+                  )
+                  setPadding(dp(22), dp(12), dp(22), dp(12))
+                  setOnClickListener {
+                      stopSelf()
+                  }
+              }
+              lockCloseButton = closeBtn
+
+              val parentBtn = Button(this).apply {
+                  text = "🔑 학부모 즉시 해제"
+                  setTextColor(Color.WHITE)
+                  setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                  typeface = Typeface.DEFAULT_BOLD
+                  background = makeBlockDrawable(
+                      fillColor = Color.parseColor("#57534E"),
+                      strokeColor = Color.parseColor("#1C1917"),
+                      strokeDp = 3,
+                      radiusDp = 12
+                  )
+                  setPadding(dp(18), dp(12), dp(18), dp(12))
+                  setOnClickListener {
+                      openParentKeypadMode()
+                  }
+              }
+
+              btnRow.addView(closeBtn, LinearLayout.LayoutParams(
+                  LinearLayout.LayoutParams.WRAP_CONTENT,
+                  LinearLayout.LayoutParams.WRAP_CONTENT
+              ).apply { marginEnd = dp(12) })
+              btnRow.addView(parentBtn)
+
+              card.addView(iconTv)
+              card.addView(titleTv)
+              card.addView(descTv)
+              card.addView(timerBox, LinearLayout.LayoutParams(
+                  LinearLayout.LayoutParams.MATCH_PARENT,
+                  LinearLayout.LayoutParams.WRAP_CONTENT
+              ))
+              card.addView(btnRow)
+
+              // Built-in Parent Multiplication Keypad Box (100% reliable on all tablets without soft keyboard)
+              val unlockBox = LinearLayout(this).apply {
+                  orientation = LinearLayout.VERTICAL
+                  gravity = Gravity.CENTER_HORIZONTAL
+                  visibility = View.GONE
+                  background = makeBlockDrawable(
+                      fillColor = Color.parseColor("#26262A"),
+                      strokeColor = Color.parseColor("#F5C518"),
+                      strokeDp = 4,
+                      radiusDp = 20
+                  )
+                  setPadding(dp(28), dp(20), dp(28), dp(20))
+              }
+              parentUnlockBox = unlockBox
+
+              val pTitle = TextView(this).apply {
+                  text = "🔑 학부모 즉시 해제"
+                  setTextColor(Color.parseColor("#FDE047"))
+                  setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                  typeface = Typeface.DEFAULT_BOLD
+              }
+
+              val qText = TextView(this).apply {
+                  text = "7 × 8 = ?"
+                  setTextColor(Color.WHITE)
+                  setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+                  typeface = Typeface.DEFAULT_BOLD
+                  setPadding(0, dp(8), 0, dp(8))
+              }
+              parentQuestionText = qText
+
+              val inText = TextView(this).apply {
+                  text = "정답 입력"
+                  setTextColor(Color.parseColor("#FCD34D"))
+                  setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+                  typeface = Typeface.MONOSPACE
+                  gravity = Gravity.CENTER
+                  background = makeBlockDrawable(
+                      fillColor = Color.parseColor("#111113"),
+                      strokeColor = Color.parseColor("#F5C518"),
+                      strokeDp = 2,
+                      radiusDp = 10
+                  )
+                  setPadding(dp(20), dp(8), dp(20), dp(8))
+              }
+              parentInputText = inText
+
+              val errText = TextView(this).apply {
+                  text = ""
+                  setTextColor(Color.parseColor("#F87171"))
+                  setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                  setPadding(0, dp(4), 0, dp(8))
+              }
+              parentErrorText = errText
+
+              val keypad = GridLayout(this).apply {
+                  columnCount = 3
+                  rowCount = 4
+              }
+              val keys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "지우기", "0", "확인")
+              keys.forEach { label ->
+                  val kBtn = Button(this).apply {
+                      text = label
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                      typeface = Typeface.DEFAULT_BOLD
+                      val fill = when (label) {
+                          "확인" -> Color.parseColor("#22C55E")
+                          "지우기" -> Color.parseColor("#DC2626")
+                          else -> Color.parseColor("#44403C")
+                      }
+                      setTextColor(if (label == "확인") Color.parseColor("#052E16") else Color.WHITE)
+                      background = makeBlockDrawable(fill, Color.parseColor("#1C1917"), 2, 10)
+                      setOnClickListener {
+                          onKeypadPressed(label)
+                      }
+                  }
+                  val lp = GridLayout.LayoutParams().apply {
+                      width = dp(86)
+                      height = dp(48)
+                      setMargins(dp(4), dp(4), dp(4), dp(4))
+                  }
+                  keypad.addView(kBtn, lp)
+              }
+
+              val cancelBtn = Button(this).apply {
+                  text = "← 돌아가기"
+                  setTextColor(Color.WHITE)
+                  setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                  background = makeBlockDrawable(Color.parseColor("#57534E"), Color.BLACK, 2, 10)
+                  setPadding(dp(20), dp(8), dp(20), dp(8))
+                  setOnClickListener {
+                      parentUnlockBox?.visibility = View.GONE
+                      mainLockBox?.visibility = View.VISIBLE
+                  }
+              }
+
+              unlockBox.addView(pTitle)
+              unlockBox.addView(qText)
+              unlockBox.addView(inText, LinearLayout.LayoutParams(dp(260), LinearLayout.LayoutParams.WRAP_CONTENT))
+              unlockBox.addView(errText)
+              unlockBox.addView(keypad)
+              unlockBox.addView(cancelBtn, LinearLayout.LayoutParams(
+                  LinearLayout.LayoutParams.WRAP_CONTENT,
+                  LinearLayout.LayoutParams.WRAP_CONTENT
+              ).apply { topMargin = dp(10) })
+
+              root.addView(card, FrameLayout.LayoutParams(
+                  dp(560),
+                  FrameLayout.LayoutParams.WRAP_CONTENT,
+                  Gravity.CENTER
+              ))
+              root.addView(unlockBox, FrameLayout.LayoutParams(
+                  FrameLayout.LayoutParams.WRAP_CONTENT,
+                  FrameLayout.LayoutParams.WRAP_CONTENT,
+                  Gravity.CENTER
+              ))
+
+              val params = WindowManager.LayoutParams(
+                  WindowManager.LayoutParams.MATCH_PARENT,
+                  WindowManager.LayoutParams.MATCH_PARENT,
+                  WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                  WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                      or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                  PixelFormat.TRANSLUCENT
+              )
+
+              lockView = root
+              try {
+                  windowManager.addView(root, params)
+              } catch (_: Exception) {
+                  lockView = null
+              }
+          }
+
+          private fun openParentKeypadMode() {
+              val a = (6..9).random()
+              val b = (6..9).random()
+              mathAnswer = a * b
+              mathTyped = ""
+              parentQuestionText?.text = "$a × $b = ?"
+              parentInputText?.text = "정답 입력"
+              parentErrorText?.text = ""
+              mainLockBox?.visibility = View.GONE
+              parentUnlockBox?.visibility = View.VISIBLE
+          }
+
+          private fun onKeypadPressed(label: String) {
+              when (label) {
+                  "지우기" -> {
+                      mathTyped = ""
+                      parentInputText?.text = "정답 입력"
+                      parentErrorText?.text = ""
+                  }
+                  "확인" -> {
+                      if (mathTyped.toIntOrNull() == mathAnswer) {
+                          stopSelf()
+                      } else {
+                          parentErrorText?.text = "정답이 맞지 않아요! 다시 입력해 주세요."
+                          mathTyped = ""
+                          parentInputText?.text = "정답 입력"
+                          try {
+                              toneGenerator?.startTone(ToneGenerator.TONE_PROP_NACK, 200)
+                          } catch (_: Exception) {
+                          }
+                      }
+                  }
+                  else -> {
+                      if (mathTyped.length < 3) {
+                          mathTyped += label
+                          parentInputText?.text = mathTyped
+                          parentErrorText?.text = ""
+                      }
+                  }
+              }
+          }
+
+          private fun removeAllOverlays() {
+              pillView?.let {
+                  try {
+                      windowManager.removeView(it)
+                  } catch (_: Exception) {
+                  }
+              }
+              pillView = null
+              pillText = null
+              pillBg = null
+
+              removeWarningBanner()
+
+              lockView?.let {
+                  try {
+                      windowManager.removeView(it)
+                  } catch (_: Exception) {
+                  }
+              }
+              lockView = null
+              lockCountdownText = null
+              lockCloseButton = null
+          }
+
+          private fun updateOverlayTick() {
+              val now = System.currentTimeMillis()
+
+              // Phase 1: Watching Free Video (30 minutes)
+              if (now < watchEndTime) {
+                  val remain = watchEndTime - now
+                  pillText?.text = "🎬 자유영상 ${formatMMSS(remain)}"
+                  return
+              }
+
+              // Phase 2: 5-Minute Grace Period + 20-Second Small Warning Banner
+              if (now < finalEndTime) {
+                  if (warningShownAt == 0L) {
+                      warningShownAt = now
+                      pillBg?.setStroke(dp(3), Color.parseColor("#FFD93B"))
+                      pillBg?.setColor(Color.parseColor("#EB4A3208"))
+                      showWarningBanner()
+                      try {
+                          toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP2, 450)
+                      } catch (_: Exception) {
+                      }
+                  }
+
+                  val warnRemainSec = ceil(((warningShownAt + warnPopupSec * 1000L) - now) / 1000.0).toInt()
+                  if (warnRemainSec > 0) {
+                      warningSubText?.text = "시청 중인 영상을 마무리할 준비를 해 주세요! (${warnRemainSec}초 후 자동 닫힘)"
+                  } else {
+                      removeWarningBanner()
+                  }
+
+                  val graceRemain = finalEndTime - now
+                  pillText?.text = "⏰ 곧 종료! ${formatMMSS(graceRemain)}"
+                  return
+              }
+
+              // Phase 3: Time Up! Full-Screen Blocking Overlay on top of YouTube
+              if (!overtimeStarted) {
+                  overtimeStarted = true
+                  pillView?.let {
+                      try {
+                          windowManager.removeView(it)
+                      } catch (_: Exception) {
+                      }
+                  }
+                  pillView = null
+                  removeWarningBanner()
+                  showFullScreenLockOverlay()
+              }
+
+              val lockRemain = unlockTime - now
+              if (lockRemain > 0L) {
+                  val fmt = formatMMSS(lockRemain)
+                  lockCountdownText?.text = fmt
+                  lockCloseButton?.isEnabled = false
+                  lockCloseButton?.alpha = 0.45f
+                  lockCloseButton?.text = "🔒 $fmt 후 닫기 가능"
+
+                  if (now - lastAlarmBeepAt >= 3500L) {
+                      lastAlarmBeepAt = now
+                      try {
+                          toneGenerator?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 400)
+                      } catch (_: Exception) {
+                      }
+                  }
+              } else {
+                  lockCountdownText?.text = "00:00"
+                  lockCloseButton?.isEnabled = true
+                  lockCloseButton?.alpha = 1.0f
+                  lockCloseButton?.text = "✅ 확인하고 닫기"
+              }
+          }
+      }
+      EOF
+
+  - name: 6. Build Android APK
+    run: |
+      cd android-app
+      gradle assembleDebug --no-daemon
+      mkdir -p ../dist
+      cp app/build/outputs/apk/debug/app-debug.apk "../dist/일일퀘스트.apk"
+
+  - name: 7. Upload APK Artifact
+    uses: actions/upload-artifact@v4
+    with:
+      name: 일일퀘스트-APK
+      path: dist/일일퀘스트.apk
+      retention-days: 30
