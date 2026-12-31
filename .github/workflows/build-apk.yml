@@ -1,14 +1,3 @@
-name: Build Daily Quest Android APK
-
-on:
-push:
-branches: [ main, master ]
-workflow_dispatch:
-
-jobs:
-build-apk:
-runs-on: ubuntu-latest
-
 steps:
   - name: 1. Checkout repository
     uses: actions/checkout@v4
