@@ -29,7 +29,7 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
 
-      - name: 5. Create Android project structure
+      - name: 5. Create Android project structure & inject universal bridge
         run: |
           mkdir -p android_app/app/src/main/assets
           mkdir -p android_app/app/src/main/java/com/ddotti/dailyquest
@@ -48,6 +48,184 @@ jobs:
               exit 1
             fi
           fi
+
+          python3 - << 'PYEOF'
+          with open("android_app/app/src/main/assets/index.html", "r", encoding="utf-8") as f:
+              html = f.read()
+
+          inject = r"""<script>
+          (function() {
+            if (!window._NativeQuestBridge) return;
+            var native = window._NativeQuestBridge;
+            var lastBridgeStart = 0;
+
+            function toSec(v, fallback) {
+              var n = Number(v);
+              if (!isFinite(n) || n <= 0) return fallback;
+              if (n > 1000000000000) return Math.max(1, Math.round((n - Date.now()) / 1000));
+              if (n >= 15000) return Math.max(1, Math.round(n / 1000));
+              return Math.max(1, Math.round(n));
+            }
+
+            function invokeNativeStart(w, g, b, l) {
+              lastBridgeStart = Date.now();
+              var watchSec = Math.max(1, Math.round(w || 1800));
+              var graceSec = Math.max(1, Math.round(g || 300));
+              var bannerSec = Math.max(1, Math.round(b || 20));
+              var lockSec = Math.max(1, Math.round(l || 300));
+              if (graceSec <= 15 && bannerSec >= graceSec) {
+                bannerSec = Math.max(2, graceSec - 1);
+              }
+              native.startTimerNative(watchSec, graceSec, bannerSec, lockSec);
+            }
+
+            function startFromArgs(args) {
+              var w = 1800, g = 300, b = 20, l = 300;
+              if (args.length === 1 && (typeof args[0] === 'string' || (typeof args[0] === 'object' && args[0] !== null))) {
+                var obj = args[0];
+                if (typeof obj === 'string') {
+                  try { obj = JSON.parse(obj); } catch (e) { obj = null; }
+                }
+                if (obj && typeof obj === 'object') {
+                  w = toSec(obj.watchSec || obj.watchSeconds || obj.durationSec || obj.duration || obj.watchMs || obj.warnAt || obj.warningAt, 1800);
+                  g = toSec(obj.graceSec || obj.graceSeconds || obj.extraSec || obj.warningSec || obj.graceMs, 300);
+                  b = toSec(obj.bannerSec || obj.bannerSeconds || obj.noticeSec || obj.bannerMs, 20);
+                  l = toSec(obj.lockSec || obj.lockSeconds || obj.lockMs, 300);
+                  if (obj.endAt && obj.warnAt && obj.endAt > obj.warnAt) {
+                    g = Math.max(1, Math.round((obj.endAt - obj.warnAt) / 1000));
+                  }
+                  invokeNativeStart(w, g, b, l);
+                  return;
+                }
+              }
+              var nums = [];
+              for (var i = 0; i < args.length; i++) {
+                if (typeof args[i] === 'number' || (typeof args[i] === 'string' && args[i].trim() !== '' && !isNaN(Number(args[i])))) {
+                  nums.push(Number(args[i]));
+                }
+              }
+              if (nums.length >= 2 && nums[0] >= 4000 && nums[0] % 1000 === 0 && nums[1] >= 4000 && nums[1] % 1000 === 0 && nums[0] < 1000000000000) {
+                nums = nums.map(function(x) { return Math.round(x / 1000); });
+              }
+              if (nums.length === 1) {
+                w = toSec(nums[0], 1800);
+              } else if (nums.length === 2) {
+                w = toSec(nums[0], 1800);
+                g = toSec(nums[1], 300);
+                l = g;
+              } else if (nums.length === 3) {
+                w = toSec(nums[0], 1800);
+                g = toSec(nums[1], 300);
+                l = toSec(nums[2], 300);
+              } else if (nums.length >= 4) {
+                w = toSec(nums[0], 1800);
+                g = toSec(nums[1], 300);
+                var third = toSec(nums[2], 20);
+                var fourth = toSec(nums[3], 300);
+                if (third > 60 && fourth <= 30) {
+                  b = fourth;
+                  l = third;
+                } else {
+                  b = third;
+                  l = fourth;
+                }
+              }
+              invokeNativeStart(w, g, b, l);
+            }
+
+            function readConfiguredSeconds() {
+              var nums = [];
+              var inputs = document.querySelectorAll('input[type="number"]');
+              for (var i = 0; i < inputs.length; i++) {
+                var v = Number(inputs[i].value);
+                if (isFinite(v) && v > 0 && v <= 180) nums.push(v);
+              }
+              var wMin = nums.length >= 1 ? nums[0] : 30;
+              var gMin = nums.length >= 2 ? nums[1] : 5;
+              var lMin = nums.length >= 3 ? nums[2] : 5;
+              return { w: wMin * 60, g: gMin * 60, b: 20, l: lMin * 60 };
+            }
+
+            window.AndroidQuestBridge = new Proxy({}, {
+              has: function(target, prop) {
+                return typeof prop === 'string';
+              },
+              get: function(target, prop) {
+                if (typeof prop !== 'string' || prop === 'then' || prop === 'toJSON' || prop === 'constructor') {
+                  return undefined;
+                }
+                var low = prop.toLowerCase();
+                if (low === 'isandroidapp' || low === 'isnativeapp' || low === 'isapp') {
+                  return function() { return true; };
+                }
+                if (low.indexOf('running') !== -1) {
+                  return function() { return native.isTimerRunning(); };
+                }
+                if (low.indexOf('has') !== -1 || low.indexOf('can') !== -1 || low.indexOf('check') !== -1 || low.indexOf('isoverlay') !== -1) {
+                  return function() { return native.hasOverlayPermission(); };
+                }
+                if (low.indexOf('request') !== -1 || low.indexOf('setting') !== -1 || low.indexOf('permission') !== -1 || low.indexOf('grant') !== -1) {
+                  return function() { native.requestOverlayPermission(); };
+                }
+                if (low.indexOf('stop') !== -1 || low.indexOf('cancel') !== -1 || low.indexOf('clear') !== -1 || low.indexOf('hide') !== -1 || low.indexOf('close') !== -1 || low.indexOf('reset') !== -1 || low.indexOf('end') !== -1) {
+                  return function() { native.stopTimerNative(); };
+                }
+                if (low.indexOf('youtube') !== -1 || low.indexOf('url') !== -1 || low.indexOf('link') !== -1 || low.indexOf('external') !== -1 || low.indexOf('browser') !== -1) {
+                  return function(u) { native.openYoutubeNative(u ? String(u) : 'https://www.youtube.com'); };
+                }
+                if (low.indexOf('start') !== -1 || low.indexOf('timer') !== -1 || low.indexOf('overlay') !== -1 || low.indexOf('float') !== -1 || low.indexOf('sync') !== -1 || low.indexOf('show') !== -1 || low.indexOf('run') !== -1 || low.indexOf('watch') !== -1 || low.indexOf('video') !== -1 || low.indexOf('test') !== -1) {
+                  return function() { startFromArgs(arguments); };
+                }
+                return function() {};
+              }
+            });
+
+            document.addEventListener('click', function(e) {
+              var btn = e.target && e.target.closest ? e.target.closest('button, a') : null;
+              if (!btn || btn.disabled) return;
+              var txt = (btn.innerText || btn.textContent || '').replace(/\s+/g, '');
+              if (txt.indexOf('빠른테스트') !== -1 || txt.indexOf('2단계알림') !== -1) {
+                var before = lastBridgeStart;
+                setTimeout(function() {
+                  if (lastBridgeStart === before) {
+                    invokeNativeStart(5, 5, 4, 5);
+                  }
+                }, 250);
+                return;
+              }
+              var isLaunchBtn =
+                txt.indexOf('추천영상보러가기') !== -1 ||
+                txt.indexOf('유튜브열기') !== -1 ||
+                txt.indexOf('유튜브보기') !== -1 ||
+                txt.indexOf('유튜브바로열기') !== -1 ||
+                (txt.indexOf('자유영상') !== -1 && (txt.indexOf('시작') !== -1 || txt.indexOf('열기') !== -1 || txt.indexOf('시청') !== -1));
+              if (isLaunchBtn) {
+                var before2 = lastBridgeStart;
+                setTimeout(function() {
+                  if (lastBridgeStart === before2 && !native.isTimerRunning()) {
+                    var cfg = readConfiguredSeconds();
+                    invokeNativeStart(cfg.w, cfg.g, cfg.b, cfg.l);
+                  }
+                }, 350);
+              }
+            }, true);
+          })();
+          </script>"""
+
+          lower = html.lower()
+          idx = lower.find("<head")
+          if idx != -1:
+              end = html.find(">", idx)
+              if end != -1:
+                  html = html[:end + 1] + "\n" + inject + html[end + 1:]
+              else:
+                  html = inject + "\n" + html
+          else:
+              html = inject + "\n" + html
+
+          with open("android_app/app/src/main/assets/index.html", "w", encoding="utf-8") as f:
+              f.write(html)
+          PYEOF
 
           if [ -f "apple-touch-icon.png" ]; then
             cp "apple-touch-icon.png" android_app/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
@@ -125,8 +303,8 @@ jobs:
                   applicationId "com.ddotti.dailyquest"
                   minSdk 26
                   targetSdk 34
-                  versionCode 1
-                  versionName "1.0"
+                  versionCode 2
+                  versionName "1.1"
               }
               buildTypes {
                   release {
@@ -222,7 +400,7 @@ jobs:
                   s.setSupportMultipleWindows(false);
                   s.setJavaScriptCanOpenWindowsAutomatically(true);
 
-                  webView.addJavascriptInterface(new QuestBridge(), "AndroidQuestBridge");
+                  webView.addJavascriptInterface(new QuestBridge(), "_NativeQuestBridge");
                   webView.setWebChromeClient(new WebChromeClient());
                   webView.setWebViewClient(new WebViewClient() {
                       @Override
@@ -299,38 +477,43 @@ jobs:
                           openOverlayPermissionSettings();
                           return;
                       }
-                      Intent intent = new Intent(MainActivity.this, OverlayTimerService.class);
-                      intent.setAction(OverlayTimerService.ACTION_START);
-                      intent.putExtra("watchSec", Math.max(1, watchSec));
-                      intent.putExtra("graceSec", Math.max(1, graceSec));
-                      intent.putExtra("bannerSec", Math.max(1, bannerSec));
-                      intent.putExtra("lockSec", Math.max(1, lockSec));
-                      startForegroundService(intent);
+                      try {
+                          Intent intent = new Intent(MainActivity.this, OverlayTimerService.class);
+                          intent.setAction(OverlayTimerService.ACTION_START);
+                          intent.putExtra("watchSec", Math.max(1, watchSec));
+                          intent.putExtra("graceSec", Math.max(1, graceSec));
+                          intent.putExtra("bannerSec", Math.max(1, bannerSec));
+                          intent.putExtra("lockSec", Math.max(1, lockSec));
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                              startForegroundService(intent);
+                          } else {
+                              startService(intent);
+                          }
+                      } catch (Throwable t) {
+                          Toast.makeText(MainActivity.this, "타이머 실행 오류: " + t.getMessage(), Toast.LENGTH_LONG).show();
+                      }
                   });
               }
 
               private void stopTimerService() {
                   runOnUiThread(() -> {
-                      Intent intent = new Intent(MainActivity.this, OverlayTimerService.class);
-                      intent.setAction(OverlayTimerService.ACTION_STOP);
-                      stopService(intent);
+                      try {
+                          Intent intent = new Intent(MainActivity.this, OverlayTimerService.class);
+                          intent.setAction(OverlayTimerService.ACTION_STOP);
+                          stopService(intent);
+                      } catch (Throwable ignored) {}
                   });
               }
 
               public class QuestBridge {
-                  @JavascriptInterface
-                  public boolean isAndroidApp() {
-                      return true;
-                  }
-
                   @JavascriptInterface
                   public boolean hasOverlayPermission() {
                       return Settings.canDrawOverlays(MainActivity.this);
                   }
 
                   @JavascriptInterface
-                  public boolean canDrawOverlays() {
-                      return Settings.canDrawOverlays(MainActivity.this);
+                  public boolean isTimerRunning() {
+                      return OverlayTimerService.isRunning;
                   }
 
                   @JavascriptInterface
@@ -339,59 +522,23 @@ jobs:
                   }
 
                   @JavascriptInterface
-                  public void openOverlaySettings() {
-                      runOnUiThread(MainActivity.this::openOverlayPermissionSettings);
+                  public void startTimerNative(double watchSec, double graceSec, double bannerSec, double lockSec) {
+                      int w = Math.max(1, (int) Math.round(watchSec));
+                      int g = Math.max(1, (int) Math.round(graceSec));
+                      int b = Math.max(1, (int) Math.round(bannerSec));
+                      int l = Math.max(1, (int) Math.round(lockSec));
+                      launchTimerService(w, g, b, l);
                   }
 
                   @JavascriptInterface
-                  public void startOverlayTimer(int watchSec, int graceSec, int bannerSec, int lockSec) {
-                      launchTimerService(watchSec, graceSec, bannerSec, lockSec);
-                  }
-
-                  @JavascriptInterface
-                  public void startOverlayTimer(int watchSec, int graceSec, int lockSec) {
-                      launchTimerService(watchSec, graceSec, 20, lockSec);
-                  }
-
-                  @JavascriptInterface
-                  public void startTimer(int watchSec, int graceSec, int bannerSec, int lockSec) {
-                      launchTimerService(watchSec, graceSec, bannerSec, lockSec);
-                  }
-
-                  @JavascriptInterface
-                  public void startTimer(int watchSec, int graceSec, int lockSec) {
-                      launchTimerService(watchSec, graceSec, 20, lockSec);
-                  }
-
-                  @JavascriptInterface
-                  public void startTimer(int watchSec, int graceSec) {
-                      launchTimerService(watchSec, graceSec, 20, 300);
-                  }
-
-                  @JavascriptInterface
-                  public void stopOverlayTimer() {
+                  public void stopTimerNative() {
                       stopTimerService();
                   }
 
                   @JavascriptInterface
-                  public void stopTimer() {
-                      stopTimerService();
-                  }
-
-                  @JavascriptInterface
-                  public void openYoutube(String url) {
+                  public void openYoutubeNative(String url) {
                       String target = (url == null || url.isEmpty()) ? "https://www.youtube.com" : url;
                       runOnUiThread(() -> openExternalLink(target));
-                  }
-
-                  @JavascriptInterface
-                  public void openYouTube(String url) {
-                      openYoutube(url);
-                  }
-
-                  @JavascriptInterface
-                  public void openExternalUrl(String url) {
-                      openYoutube(url);
                   }
               }
           }
@@ -427,10 +574,12 @@ jobs:
           import android.widget.GridLayout;
           import android.widget.LinearLayout;
           import android.widget.TextView;
+          import android.widget.Toast;
 
           public class OverlayTimerService extends Service {
               public static final String ACTION_START = "com.ddotti.dailyquest.START";
               public static final String ACTION_STOP = "com.ddotti.dailyquest.STOP";
+              public static volatile boolean isRunning = false;
               private static final String CHANNEL_ID = "daily_quest_timer";
               private static final int NOTIF_ID = 777;
 
@@ -483,6 +632,7 @@ jobs:
                   endAtMs = warnAtMs + graceSec * 1000L;
                   warnShown = false;
                   lockShown = false;
+                  isRunning = true;
 
                   showPillOverlay();
                   handler.post(tickRunnable);
@@ -502,10 +652,16 @@ jobs:
                       .setOngoing(true)
                       .build();
 
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                      startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-                  } else {
-                      startForeground(NOTIF_ID, notif);
+                  try {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                          startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                      } else {
+                          startForeground(NOTIF_ID, notif);
+                      }
+                  } catch (Throwable t) {
+                      try {
+                          startForeground(NOTIF_ID, notif);
+                      } catch (Throwable ignored) {}
                   }
               }
 
@@ -525,7 +681,7 @@ jobs:
                       if (!lockShown) {
                           if (now < warnAtMs) {
                               long rem = (warnAtMs - now + 999) / 1000;
-                              updatePill("▶ 자유영상 " + fmt(rem), Color.parseColor("#22C55E"));
+                              updatePill("▶ 자유영상 " + fmt(rem), Color.parseColor("#4ADE80"));
                           } else if (now < endAtMs) {
                               if (!warnShown) {
                                   warnShown = true;
@@ -562,214 +718,230 @@ jobs:
               };
 
               private void showPillOverlay() {
-                  LinearLayout box = new LinearLayout(this);
-                  box.setPadding(dp(16), dp(8), dp(16), dp(8));
-                  box.setBackground(makeBox(Color.parseColor("#E61C1917"), Color.parseColor("#22C55E"), 3, 10));
+                  try {
+                      LinearLayout box = new LinearLayout(this);
+                      box.setPadding(dp(18), dp(9), dp(18), dp(9));
+                      box.setBackground(makeBox(Color.parseColor("#EE111827"), Color.parseColor("#4ADE80"), 3, 12));
 
-                  pillText = new TextView(this);
-                  pillText.setTextColor(Color.WHITE);
-                  pillText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-                  pillText.setTypeface(Typeface.DEFAULT_BOLD);
-                  pillText.setText("▶ 자유영상 준비중");
-                  box.addView(pillText);
+                      pillText = new TextView(this);
+                      pillText.setTextColor(Color.WHITE);
+                      pillText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+                      pillText.setTypeface(Typeface.DEFAULT_BOLD);
+                      pillText.setText("▶ 자유영상 시작");
+                      box.addView(pillText);
 
-                  WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                      WindowManager.LayoutParams.WRAP_CONTENT,
-                      WindowManager.LayoutParams.WRAP_CONTENT,
-                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                          | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                          | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-                      PixelFormat.TRANSLUCENT
-                  );
-                  lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-                  lp.y = dp(10);
+                      WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                          WindowManager.LayoutParams.WRAP_CONTENT,
+                          WindowManager.LayoutParams.WRAP_CONTENT,
+                          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                              | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                              | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                              | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                          PixelFormat.TRANSLUCENT
+                      );
+                      lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                      lp.y = dp(28);
 
-                  pillView = box;
-                  wm.addView(pillView, lp);
+                      pillView = box;
+                      wm.addView(pillView, lp);
+                      Toast.makeText(this, "⏱️ 상단 타이머가 시작되었습니다!", Toast.LENGTH_SHORT).show();
+                  } catch (Throwable t) {
+                      Toast.makeText(this, "상단 타이머 표시 오류: " + t.getMessage(), Toast.LENGTH_LONG).show();
+                  }
               }
 
               private void updatePill(String text, int borderColor) {
                   if (pillText != null) pillText.setText(text);
                   if (pillView != null) {
-                      pillView.setBackground(makeBox(Color.parseColor("#E61C1917"), borderColor, 3, 10));
+                      pillView.setBackground(makeBox(Color.parseColor("#EE111827"), borderColor, 3, 12));
                   }
               }
 
               private void showWarningBanner() {
                   removeViewSafe(bannerView);
+                  try {
+                      LinearLayout box = new LinearLayout(this);
+                      box.setOrientation(LinearLayout.VERTICAL);
+                      box.setGravity(Gravity.CENTER);
+                      box.setPadding(dp(24), dp(16), dp(24), dp(16));
+                      box.setBackground(makeBox(Color.parseColor("#F5292524"), Color.parseColor("#FACC15"), 4, 14));
 
-                  LinearLayout box = new LinearLayout(this);
-                  box.setOrientation(LinearLayout.VERTICAL);
-                  box.setGravity(Gravity.CENTER);
-                  box.setPadding(dp(24), dp(16), dp(24), dp(16));
-                  box.setBackground(makeBox(Color.parseColor("#F5292524"), Color.parseColor("#FACC15"), 4, 14));
+                      TextView title = new TextView(this);
+                      title.setText("⏰ 5분 후 자유 영상 시간이 종료됩니다.");
+                      title.setTextColor(Color.parseColor("#FDE047"));
+                      title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+                      title.setTypeface(Typeface.DEFAULT_BOLD);
+                      box.addView(title);
 
-                  TextView title = new TextView(this);
-                  title.setText("⏰ 5분 후 자유 영상 시간이 종료됩니다.");
-                  title.setTextColor(Color.parseColor("#FDE047"));
-                  title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-                  title.setTypeface(Typeface.DEFAULT_BOLD);
-                  box.addView(title);
+                      TextView sub = new TextView(this);
+                      sub.setText("보고 있는 영상을 천천히 마무리해 주세요!");
+                      sub.setTextColor(Color.WHITE);
+                      sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                      sub.setPadding(0, dp(4), 0, 0);
+                      box.addView(sub);
 
-                  TextView sub = new TextView(this);
-                  sub.setText("보고 있는 영상을 천천히 마무리해 주세요!");
-                  sub.setTextColor(Color.WHITE);
-                  sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-                  sub.setPadding(0, dp(4), 0, 0);
-                  box.addView(sub);
+                      WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                          WindowManager.LayoutParams.WRAP_CONTENT,
+                          WindowManager.LayoutParams.WRAP_CONTENT,
+                          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                              | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                              | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                              | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                          PixelFormat.TRANSLUCENT
+                      );
+                      lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                      lp.y = dp(84);
 
-                  WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                      WindowManager.LayoutParams.WRAP_CONTENT,
-                      WindowManager.LayoutParams.WRAP_CONTENT,
-                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                          | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                          | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-                      PixelFormat.TRANSLUCENT
-                  );
-                  lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-                  lp.y = dp(64);
+                      bannerView = box;
+                      wm.addView(bannerView, lp);
 
-                  bannerView = box;
-                  wm.addView(bannerView, lp);
-
-                  handler.postDelayed(() -> {
-                      removeViewSafe(bannerView);
-                      bannerView = null;
-                  }, bannerSec * 1000L);
+                      handler.postDelayed(() -> {
+                          removeViewSafe(bannerView);
+                          bannerView = null;
+                      }, bannerSec * 1000L);
+                  } catch (Throwable t) {
+                      Toast.makeText(this, "예고 배너 오류: " + t.getMessage(), Toast.LENGTH_LONG).show();
+                  }
               }
 
               private void showFullLockOverlay() {
                   removeViewSafe(lockView);
+                  try {
+                      LinearLayout root = new LinearLayout(this);
+                      root.setOrientation(LinearLayout.VERTICAL);
+                      root.setGravity(Gravity.CENTER);
+                      root.setBackgroundColor(Color.parseColor("#F2111827"));
+                      root.setPadding(dp(28), dp(24), dp(28), dp(24));
 
-                  LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setGravity(Gravity.CENTER);
-                  root.setBackgroundColor(Color.parseColor("#F2111827"));
-                  root.setPadding(dp(28), dp(24), dp(28), dp(24));
+                      LinearLayout card = new LinearLayout(this);
+                      card.setOrientation(LinearLayout.VERTICAL);
+                      card.setGravity(Gravity.CENTER_HORIZONTAL);
+                      card.setPadding(dp(32), dp(28), dp(32), dp(28));
+                      card.setBackground(makeBox(Color.parseColor("#1F2937"), Color.parseColor("#EF4444"), 5, 16));
 
-                  LinearLayout card = new LinearLayout(this);
-                  card.setOrientation(LinearLayout.VERTICAL);
-                  card.setGravity(Gravity.CENTER_HORIZONTAL);
-                  card.setPadding(dp(32), dp(28), dp(32), dp(28));
-                  card.setBackground(makeBox(Color.parseColor("#1F2937"), Color.parseColor("#EF4444"), 5, 16));
+                      TextView title = new TextView(this);
+                      title.setText("⛔ 자유 영상 시간이 종료되었습니다!");
+                      title.setTextColor(Color.parseColor("#FCA5A5"));
+                      title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
+                      title.setTypeface(Typeface.DEFAULT_BOLD);
+                      title.setGravity(Gravity.CENTER);
+                      card.addView(title);
 
-                  TextView title = new TextView(this);
-                  title.setText("⛔ 자유 영상 시간이 종료되었습니다!");
-                  title.setTextColor(Color.parseColor("#FCA5A5"));
-                  title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
-                  title.setTypeface(Typeface.DEFAULT_BOLD);
-                  title.setGravity(Gravity.CENTER);
-                  card.addView(title);
+                      TextView desc = new TextView(this);
+                      desc.setText("오늘의 영상 시청 시간이 끝났어요. 태블릿을 잠시 쉬게 해 주세요.");
+                      desc.setTextColor(Color.WHITE);
+                      desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+                      desc.setGravity(Gravity.CENTER);
+                      desc.setPadding(0, dp(10), 0, dp(20));
+                      card.addView(desc);
 
-                  TextView desc = new TextView(this);
-                  desc.setText("오늘의 영상 시청 시간이 끝났어요. 태블릿을 잠시 쉬게 해 주세요.");
-                  desc.setTextColor(Color.WHITE);
-                  desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-                  desc.setGravity(Gravity.CENTER);
-                  desc.setPadding(0, dp(10), 0, dp(20));
-                  card.addView(desc);
+                      lockCloseBtn = new Button(this);
+                      lockCloseBtn.setTextColor(Color.WHITE);
+                      lockCloseBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+                      lockCloseBtn.setTypeface(Typeface.DEFAULT_BOLD);
+                      lockCloseBtn.setPadding(dp(28), dp(14), dp(28), dp(14));
+                      lockCloseBtn.setEnabled(false);
+                      lockCloseBtn.setOnClickListener(v -> finishAndReturnToApp());
+                      card.addView(lockCloseBtn);
 
-                  lockCloseBtn = new Button(this);
-                  lockCloseBtn.setTextColor(Color.WHITE);
-                  lockCloseBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-                  lockCloseBtn.setTypeface(Typeface.DEFAULT_BOLD);
-                  lockCloseBtn.setPadding(dp(28), dp(14), dp(28), dp(14));
-                  lockCloseBtn.setEnabled(false);
-                  lockCloseBtn.setOnClickListener(v -> finishAndReturnToApp());
-                  card.addView(lockCloseBtn);
+                      LinearLayout parentBox = new LinearLayout(this);
+                      parentBox.setOrientation(LinearLayout.VERTICAL);
+                      parentBox.setGravity(Gravity.CENTER_HORIZONTAL);
+                      parentBox.setVisibility(View.GONE);
+                      parentBox.setPadding(0, dp(16), 0, 0);
 
-                  LinearLayout parentBox = new LinearLayout(this);
-                  parentBox.setOrientation(LinearLayout.VERTICAL);
-                  parentBox.setGravity(Gravity.CENTER_HORIZONTAL);
-                  parentBox.setVisibility(View.GONE);
-                  parentBox.setPadding(0, dp(16), 0, 0);
+                      Button parentToggle = new Button(this);
+                      parentToggle.setText("🔐 학부모 바로 해제");
+                      parentToggle.setTextColor(Color.parseColor("#D1D5DB"));
+                      parentToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                      parentToggle.setBackgroundColor(Color.TRANSPARENT);
+                      LinearLayout.LayoutParams toggleLp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                      );
+                      toggleLp.topMargin = dp(12);
+                      parentToggle.setLayoutParams(toggleLp);
+                      card.addView(parentToggle);
 
-                  Button parentToggle = new Button(this);
-                  parentToggle.setText("🔐 학부모 바로 해제");
-                  parentToggle.setTextColor(Color.parseColor("#D1D5DB"));
-                  parentToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-                  parentToggle.setBackgroundColor(Color.TRANSPARENT);
-                  LinearLayout.LayoutParams toggleLp = new LinearLayout.LayoutParams(
-                      LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                  );
-                  toggleLp.topMargin = dp(12);
-                  parentToggle.setLayoutParams(toggleLp);
-                  card.addView(parentToggle);
+                      int a = 4 + (int) (Math.random() * 6);
+                      int b = 4 + (int) (Math.random() * 6);
+                      parentAnswer = a * b;
+                      parentInput.setLength(0);
 
-                  int a = 4 + (int) (Math.random() * 6);
-                  int b = 4 + (int) (Math.random() * 6);
-                  parentAnswer = a * b;
-                  parentInput.setLength(0);
+                      TextView qText = new TextView(this);
+                      qText.setText("학부모 확인: " + a + " × " + b + " = ?");
+                      qText.setTextColor(Color.parseColor("#FDE047"));
+                      qText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+                      qText.setTypeface(Typeface.DEFAULT_BOLD);
+                      parentBox.addView(qText);
 
-                  TextView qText = new TextView(this);
-                  qText.setText("학부모 확인: " + a + " × " + b + " = ?");
-                  qText.setTextColor(Color.parseColor("#FDE047"));
-                  qText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-                  qText.setTypeface(Typeface.DEFAULT_BOLD);
-                  parentBox.addView(qText);
+                      parentInputView = new TextView(this);
+                      parentInputView.setText("답을 눌러주세요");
+                      parentInputView.setTextColor(Color.WHITE);
+                      parentInputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+                      parentInputView.setGravity(Gravity.CENTER);
+                      parentInputView.setPadding(dp(16), dp(8), dp(16), dp(8));
+                      parentInputView.setBackground(makeBox(Color.parseColor("#111827"), Color.parseColor("#6B7280"), 2, 8));
+                      LinearLayout.LayoutParams inpLp = new LinearLayout.LayoutParams(dp(180), LinearLayout.LayoutParams.WRAP_CONTENT);
+                      inpLp.topMargin = dp(8);
+                      parentInputView.setLayoutParams(inpLp);
+                      parentBox.addView(parentInputView);
 
-                  parentInputView = new TextView(this);
-                  parentInputView.setText("답을 눌러주세요");
-                  parentInputView.setTextColor(Color.WHITE);
-                  parentInputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-                  parentInputView.setGravity(Gravity.CENTER);
-                  parentInputView.setPadding(dp(16), dp(8), dp(16), dp(8));
-                  parentInputView.setBackground(makeBox(Color.parseColor("#111827"), Color.parseColor("#6B7280"), 2, 8));
-                  LinearLayout.LayoutParams inpLp = new LinearLayout.LayoutParams(dp(180), LinearLayout.LayoutParams.WRAP_CONTENT);
-                  inpLp.topMargin = dp(8);
-                  parentInputView.setLayoutParams(inpLp);
-                  parentBox.addView(parentInputView);
+                      parentErrorView = new TextView(this);
+                      parentErrorView.setTextColor(Color.parseColor("#F87171"));
+                      parentErrorView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                      parentErrorView.setPadding(0, dp(4), 0, dp(6));
+                      parentBox.addView(parentErrorView);
 
-                  parentErrorView = new TextView(this);
-                  parentErrorView.setTextColor(Color.parseColor("#F87171"));
-                  parentErrorView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-                  parentErrorView.setPadding(0, dp(4), 0, dp(6));
-                  parentBox.addView(parentErrorView);
+                      GridLayout pad = new GridLayout(this);
+                      pad.setColumnCount(6);
+                      String[] keys = {"1","2","3","4","5","6","7","8","9","0","지움","확인"};
+                      for (String key : keys) {
+                          Button btn = new Button(this);
+                          btn.setText(key);
+                          btn.setTextColor(Color.WHITE);
+                          btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                          btn.setTypeface(Typeface.DEFAULT_BOLD);
+                          int bg = key.equals("확인") ? Color.parseColor("#16A34A")
+                              : key.equals("지움") ? Color.parseColor("#B91C1C")
+                              : Color.parseColor("#374151");
+                          btn.setBackground(makeBox(bg, Color.parseColor("#9CA3AF"), 2, 8));
+                          GridLayout.LayoutParams glp = new GridLayout.LayoutParams();
+                          glp.width = dp(56);
+                          glp.height = dp(42);
+                          glp.setMargins(dp(3), dp(3), dp(3), dp(3));
+                          btn.setLayoutParams(glp);
+                          btn.setOnClickListener(v -> handleKey(key));
+                          pad.addView(btn);
+                      }
+                      parentBox.addView(pad);
+                      card.addView(parentBox);
 
-                  GridLayout pad = new GridLayout(this);
-                  pad.setColumnCount(6);
-                  String[] keys = {"1","2","3","4","5","6","7","8","9","0","지움","확인"};
-                  for (String key : keys) {
-                      Button btn = new Button(this);
-                      btn.setText(key);
-                      btn.setTextColor(Color.WHITE);
-                      btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-                      btn.setTypeface(Typeface.DEFAULT_BOLD);
-                      int bg = key.equals("확인") ? Color.parseColor("#16A34A")
-                          : key.equals("지움") ? Color.parseColor("#B91C1C")
-                          : Color.parseColor("#374151");
-                      btn.setBackground(makeBox(bg, Color.parseColor("#9CA3AF"), 2, 8));
-                      GridLayout.LayoutParams glp = new GridLayout.LayoutParams();
-                      glp.width = dp(56);
-                      glp.height = dp(42);
-                      glp.setMargins(dp(3), dp(3), dp(3), dp(3));
-                      btn.setLayoutParams(glp);
-                      btn.setOnClickListener(v -> handleKey(key));
-                      pad.addView(btn);
+                      parentToggle.setOnClickListener(v -> {
+                          parentBox.setVisibility(parentBox.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+                      });
+
+                      root.addView(card);
+
+                      WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                          WindowManager.LayoutParams.MATCH_PARENT,
+                          WindowManager.LayoutParams.MATCH_PARENT,
+                          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                              | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                          PixelFormat.TRANSLUCENT
+                      );
+                      lp.gravity = Gravity.CENTER;
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                          lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                      }
+
+                      lockView = root;
+                      wm.addView(lockView, lp);
+                  } catch (Throwable t) {
+                      Toast.makeText(this, "전체 잠금 오류: " + t.getMessage(), Toast.LENGTH_LONG).show();
                   }
-                  parentBox.addView(pad);
-                  card.addView(parentBox);
-
-                  parentToggle.setOnClickListener(v -> {
-                      parentBox.setVisibility(parentBox.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
-                  });
-
-                  root.addView(card);
-
-                  WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                      WindowManager.LayoutParams.MATCH_PARENT,
-                      WindowManager.LayoutParams.MATCH_PARENT,
-                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                          | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
-                      PixelFormat.TRANSLUCENT
-                  );
-                  lp.gravity = Gravity.CENTER;
-
-                  lockView = root;
-                  wm.addView(lockView, lp);
               }
 
               private void handleKey(String key) {
@@ -847,6 +1019,7 @@ jobs:
 
               @Override
               public void onDestroy() {
+                  isRunning = false;
                   resetOverlays();
                   super.onDestroy();
               }
