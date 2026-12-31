@@ -962,7 +962,7 @@
 
       <!-- Timer Action Buttons -->
       <div class="grid grid-cols-3 gap-2">
-        <a href="https://www.youtube.com" target="_blank" rel="noopener noreferrer" class="mc-btn mc-btn-red rounded-xl py-2.5 px-2 text-center font-black text-xs sm:text-sm flex items-center justify-center gap-1 no-underline">
+        <a id="btnOpenYoutubeHome" href="https://www.youtube.com" target="_blank" rel="noopener noreferrer" class="mc-btn mc-btn-red rounded-xl py-2.5 px-2 text-center font-black text-xs sm:text-sm flex items-center justify-center gap-1 no-underline">
           <span>▶</span>
           <span>유튜브 홈</span>
         </a>
@@ -974,7 +974,7 @@
         </button>
       </div>
 
-      <p class="text-[11px] text-stone-300 text-center">
+      <p id="timerTipText" class="text-[11px] text-stone-300 text-center">
         💡 팁: 태블릿에서 유튜브와 <strong>분할 화면</strong>으로 띄워 두면 30분 종료 알림을 바로 볼 수 있어요!
       </p>
     </div>
@@ -996,6 +996,21 @@
       </div>
 
       <div class="flex-1 min-h-0 overflow-y-auto mc-scroll p-4 space-y-5">
+
+        <!-- Section Android Native App Overlay Status (Only Visible Inside Android APK) -->
+        <div id="androidOverlaySettingsCard" class="hidden mc-panel rounded-xl p-4 space-y-2.5 border-emerald-400">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-base font-black text-emerald-300">🤖 안드로이드 앱 · 유튜브 위 상단 타이머 권한</h3>
+              <p id="androidOverlayStatusText" class="text-xs text-stone-200 mt-0.5">
+                권한 상태를 확인하는 중...
+              </p>
+            </div>
+            <button id="btnRequestOverlayPerm" class="mc-btn mc-btn-emerald rounded-lg px-3.5 py-2 text-xs sm:text-sm font-black shrink-0">
+              🔓 다른 앱 위에 표시 권한 설정
+            </button>
+          </div>
+        </div>
 
         <!-- Section 0: Cute Home Screen App Icon Picker & GitHub PNG Download -->
         <div class="mc-panel rounded-xl p-4 space-y-3 border-amber-400/60">
@@ -1284,6 +1299,97 @@
       let currentRecommendedVideo = null;
       let manifestBlobUrl = null;
       let hasStaticIconFile = false;
+
+      // ==========================================================
+      // 1-A. ANDROID NATIVE APK BRIDGE (Floating Overlay on YouTube)
+      // ==========================================================
+      function getAndroidBridge() {
+        return (typeof window !== 'undefined' && window.AndroidQuestBridge) ? window.AndroidQuestBridge : null;
+      }
+
+      function isAndroidApk() {
+        const b = getAndroidBridge();
+        try {
+          return !!(b && typeof b.isAndroidApp === 'function' && b.isAndroidApp());
+        } catch (e) {
+          return false;
+        }
+      }
+
+      function openUrlSmart(url) {
+        const target = url || 'https://www.youtube.com';
+        const b = getAndroidBridge();
+        if (b && typeof b.openExternalUrl === 'function') {
+          try {
+            b.openExternalUrl(target);
+            return;
+          } catch (e) {
+            // fallback to browser window.open
+          }
+        }
+        window.open(target, '_blank', 'noopener,noreferrer');
+      }
+
+      function updateAndroidOverlayUI() {
+        const card = document.getElementById('androidOverlaySettingsCard');
+        const statusEl = document.getElementById('androidOverlayStatusText');
+        const btnEl = document.getElementById('btnRequestOverlayPerm');
+        const tipEl = document.getElementById('timerTipText');
+
+        if (!isAndroidApk()) {
+          if (card) card.classList.add('hidden');
+          return;
+        }
+
+        const b = getAndroidBridge();
+        let granted = false;
+        try {
+          granted = !!(b && b.hasOverlayPermission && b.hasOverlayPermission());
+        } catch (e) {
+          granted = false;
+        }
+
+        if (card) card.classList.remove('hidden');
+        if (statusEl && btnEl) {
+          if (granted) {
+            statusEl.innerHTML = '✅ <strong>허용됨!</strong> 유튜브를 보는 동안 화면 상단에 타이머가 뜨고, 시간이 끝나면 자동으로 화면이 잠깁니다.';
+            btnEl.textContent = '✅ 권한 허용 완료';
+            btnEl.className = 'mc-btn mc-btn-stone rounded-lg px-3.5 py-2 text-xs sm:text-sm font-bold shrink-0';
+          } else {
+            statusEl.innerHTML = '⚠️ <strong>권한 필요:</strong> 유튜브 위에 타이머와 종료 잠금을 띄우려면 "다른 앱 위에 표시"를 켜 주세요.';
+            btnEl.textContent = '🔓 다른 앱 위에 표시 켜기';
+            btnEl.className = 'mc-btn mc-btn-emerald rounded-lg px-3.5 py-2 text-xs sm:text-sm font-black shrink-0';
+          }
+        }
+
+        if (tipEl) {
+          tipEl.innerHTML = granted
+            ? '✅ <strong>안드로이드 앱 모드:</strong> 유튜브 앱으로 이동해도 화면 맨 위에 타이머가 계속 떠 있어요!'
+            : '⚠️ 설정에서 <strong>다른 앱 위에 표시</strong>를 허용하면 유튜브 위에도 상단 타이머가 떠요!';
+        }
+      }
+
+      // Called by Android MainActivity when native overlay timer finishes or parent unlocks it
+      window.onAndroidOverlayStopped = function () {
+        if (state.timer && state.timer.active) {
+          state.timer = null;
+          isTimerMinimized = false;
+          stopAlarmLoop();
+          releaseWakeLock();
+          hideWarningPopup();
+          document.getElementById('overtimeModal').classList.add('hidden');
+          document.getElementById('timerModal').classList.add('hidden');
+          document.getElementById('btnMiniTimerPill').classList.add('hidden');
+          saveState();
+          renderAll();
+          showToast('약속한 자유 영상 시간이 마무리되었습니다! 👍', 'success');
+        }
+      };
+
+      // Called by Android MainActivity when returning from Settings screen
+      window.onAndroidPermissionRefresh = function () {
+        updateAndroidOverlayUI();
+      };
 
       function saveState() {
         try {
@@ -2390,9 +2496,43 @@
         const lockSec = isTest ? 10 : Math.max(1, Number(state.settings.lockWaitMinutes) || 5) * 60;
         const warnPopupSec = isTest ? 5 : 20;
 
+        // If inside Android APK, check and trigger native Floating Overlay Timer on top of YouTube!
+        const bridge = getAndroidBridge();
+        if (isAndroidApk() && bridge) {
+          let hasPerm = false;
+          try {
+            hasPerm = !!bridge.hasOverlayPermission();
+          } catch (e) {
+            hasPerm = false;
+          }
+
+          if (!hasPerm) {
+            openCustomDialog({
+              title: '🔓 유튜브 위 타이머 권한 필요',
+              message: '유튜브를 보는 동안 화면 상단에 타이머를 띄우고 시간이 끝나면 화면을 잠그려면 "다른 앱 위에 표시" 권한이 필요해요.\n\n지금 설정 화면으로 이동할까요?',
+              confirmText: '권한 켜러 가기',
+              onConfirm: () => {
+                try {
+                  bridge.requestOverlayPermission();
+                } catch (e) {
+                  // ignore
+                }
+              }
+            });
+            return;
+          }
+
+          try {
+            bridge.startOverlayTimer(watchSec, graceSec, lockSec, warnPopupSec, !!isTest);
+          } catch (e) {
+            console.warn('Android overlay start error:', e);
+          }
+        }
+
         state.timer = {
           active: true,
           isTest,
+          nativeOverlayActive: isAndroidApk(),
           startTime: now,
           watchDurationSec: watchSec,
           graceDurationSec: graceSec,
@@ -2421,11 +2561,19 @@
         }
 
         if (openUrl) {
-          window.open(openUrl, '_blank', 'noopener,noreferrer');
+          openUrlSmart(openUrl);
         }
       }
 
       function stopFreeVideoTimer() {
+        const bridge = getAndroidBridge();
+        if (isAndroidApk() && bridge && typeof bridge.stopOverlayTimer === 'function') {
+          try {
+            bridge.stopOverlayTimer();
+          } catch (e) {
+            // ignore
+          }
+        }
         state.timer = null;
         isTimerMinimized = false;
         stopAlarmLoop();
@@ -2503,7 +2651,9 @@
           if (!t.warningShownAt) {
             t.warningShownAt = now;
             saveState();
-            playSound('warn');
+            if (!t.nativeOverlayActive) {
+              playSound('warn');
+            }
           }
 
           const warnElapsedSec = (now - t.warningShownAt) / 1000;
@@ -2511,7 +2661,7 @@
           const warnPopup = document.getElementById('warningPopup');
           const warnCountEl = document.getElementById('warningPopupCountdown');
 
-          if (warnRemainSec > 0) {
+          if (warnRemainSec > 0 && !t.nativeOverlayActive) {
             warnPopup.classList.remove('hidden');
             warnCountEl.textContent = `(${warnRemainSec}초 후 자동 닫힘)`;
           } else {
@@ -2538,6 +2688,12 @@
         hideWarningPopup();
         miniPill.classList.add('hidden');
         document.getElementById('timerModal').classList.add('hidden');
+
+        // When native Android overlay is active, the native full-screen lock overlay handles blocking & alarm
+        if (t.nativeOverlayActive && isAndroidApk()) {
+          return;
+        }
+
         const overtimeModal = document.getElementById('overtimeModal');
         overtimeModal.classList.remove('hidden');
 
@@ -2943,6 +3099,7 @@
         const modal = document.getElementById('settingsModal');
         if (modal.classList.contains('hidden')) return;
 
+        updateAndroidOverlayUI();
         renderIconPickerGrid();
 
         document.getElementById('inputFreeVideoMin').value = state.settings.freeVideoMinutes;
@@ -3193,6 +3350,28 @@
         // App Icon Download button
         document.getElementById('btnDownloadAppIcon').addEventListener('click', downloadSelectedAppIconPng);
 
+        // Android Overlay Permission Settings Button
+        document.getElementById('btnRequestOverlayPerm').addEventListener('click', () => {
+          const bridge = getAndroidBridge();
+          if (bridge && typeof bridge.requestOverlayPermission === 'function') {
+            bridge.requestOverlayPermission();
+          }
+        });
+
+        // Recommended Video & YouTube Home External Open Support in Android APK
+        document.getElementById('btnRecTimerLink').addEventListener('click', (e) => {
+          if (isAndroidApk()) {
+            e.preventDefault();
+            openUrlSmart(e.currentTarget.href);
+          }
+        });
+        document.getElementById('btnOpenYoutubeHome').addEventListener('click', (e) => {
+          if (isAndroidApk()) {
+            e.preventDefault();
+            openUrlSmart('https://www.youtube.com');
+          }
+        });
+
         // Praise buttons
         document.getElementById('btnPraisePlus').addEventListener('click', () => handlePraiseDelta(1));
         document.getElementById('btnPraiseMinus').addEventListener('click', () => handlePraiseDelta(-1));
@@ -3430,6 +3609,7 @@
       window.addEventListener('load', () => {
         detectStaticGitHubIcon();
         bindEvents();
+        updateAndroidOverlayUI();
         pickRandomRecommendedVideo(false);
         renderRecommendedVideoCards();
         renderAll();
