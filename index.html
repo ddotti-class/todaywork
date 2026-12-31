@@ -5,6 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>일일 퀘스트</title>
 
+  <!-- iPad / Tablet Home Screen Standalone App Meta Tags -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="일일 퀘스트" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#5ea832" />
+
+  <!-- Dynamic & GitHub Static Home Screen Icons -->
+  <link id="appleTouchIcon" rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
+  <link id="faviconIcon" rel="icon" type="image/png" href="apple-touch-icon.png" />
+  <link id="appManifestLink" rel="manifest" href="" />
+
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Tone.js for Minecraft-style 8-bit sound effects -->
@@ -213,7 +225,7 @@
         0 4px 0 rgba(0, 0, 0, 0.35);
     }
 
-    /* Crisp Pixel Art SVG */
+    /* Crisp Pixel Art SVG & Canvas */
     .pixel-art {
       shape-rendering: crispEdges;
       image-rendering: pixelated;
@@ -638,7 +650,7 @@
     <main class="flex-1 min-h-0 grid grid-cols-12 gap-3 p-2.5 sm:p-3 overflow-hidden">
 
       <!-- ====================================================
-           LEFT PANEL: Day Tabs + Praise Tickets + Progress + Open Plank Dance Space
+           LEFT PANEL: Day Tabs + Praise Tickets + Progress + Open Plank Dance Space + Weekly Quota
            ==================================================== -->
       <aside class="col-span-4 flex flex-col gap-2 min-h-0 overflow-hidden">
 
@@ -969,7 +981,7 @@
   </div>
 
   <!-- ========================================================
-       MODAL 4: Parent Settings Modal (Tasks, Time, Recommended Links, Test)
+       MODAL 4: Parent Settings Modal (Tasks, Time, Recommended Links, Cute App Icon, Test)
        ======================================================== -->
   <div id="settingsModal" class="hidden fixed inset-0 z-[75] bg-black/80 flex items-center justify-center p-3 sm:p-4">
     <div class="mc-panel-stone rounded-2xl w-full max-w-4xl h-[90dvh] flex flex-col overflow-hidden">
@@ -984,6 +996,26 @@
       </div>
 
       <div class="flex-1 min-h-0 overflow-y-auto mc-scroll p-4 space-y-5">
+
+        <!-- Section 0: Cute Home Screen App Icon Picker & GitHub PNG Download -->
+        <div class="mc-panel rounded-xl p-4 space-y-3 border-amber-400/60">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-base font-black text-pink-300">📱 태블릿 홈화면 귀요미 앱 아이콘</h3>
+              <p class="text-xs text-stone-300 mt-0.5">
+                원하는 귀여운 아이콘을 고른 뒤 <strong>아이콘 파일 다운로드</strong>를 눌러 깃허브의 HTML 파일과 같은 폴더에 올리면 아이패드에서도 100% 예쁘게 떠요!
+              </p>
+            </div>
+            <button id="btnDownloadAppIcon" class="mc-btn mc-btn-gold rounded-lg px-3.5 py-2 text-xs sm:text-sm font-black shrink-0">
+              📥 apple-touch-icon.png 다운로드
+            </button>
+          </div>
+
+          <div id="iconPickerGrid" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <!-- Rendered via JS -->
+          </div>
+        </div>
+
         <!-- Section 1: Free Video Timer Settings & Test -->
         <div class="mc-panel rounded-xl p-4 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1135,6 +1167,13 @@
         { key: 'fri', short: '금', full: '금요일' }
       ];
 
+      const CUTE_APP_ICONS = [
+        { key: 'grass_cute', name: '웃는 잔디블록', desc: '귀여운 볼터치 + 별' },
+        { key: 'steve_crown', name: '왕관 스티브', desc: '황금 왕관 쓴 스티브' },
+        { key: 'creeper_flower', name: '꽃달린 크리퍼', desc: '새싹 꽃 귀요미' },
+        { key: 'diamond_star', name: '반짝 다이아', desc: '별빛 다이아몬드' }
+      ];
+
       // Default tasks following exact user specifications
       const DEFAULT_TASKS = [
         { id: 'plato', name: '플라토', days: ['mon', 'wed', 'fri'], minWeekly: 2, isEnglish: false, iconType: 'plato' },
@@ -1209,7 +1248,8 @@
           settings: {
             freeVideoMinutes: 30,
             warningMinutes: 5,
-            lockWaitMinutes: 5
+            lockWaitMinutes: 5,
+            appIconKey: 'grass_cute'
           },
           recommendedVideos: JSON.parse(JSON.stringify(DEFAULT_RECOMMENDED_VIDEOS)),
           timer: null
@@ -1242,12 +1282,298 @@
       let state = loadState();
       let editingTaskId = null;
       let currentRecommendedVideo = null;
+      let manifestBlobUrl = null;
+      let hasStaticIconFile = false;
 
       function saveState() {
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
         } catch (err) {
           console.warn('State save error:', err);
+        }
+      }
+
+      // ==========================================================
+      // 1-B. CUTE MINECRAFT HOME SCREEN ICON GENERATOR (512x512 PNG)
+      // ==========================================================
+      function drawCuteAppIconCanvas(iconKey = 'grass_cute', size = 512) {
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        ctx.imageSmoothingEnabled = false;
+
+        // 16x16 pixel grid helper
+        const u = size / 16;
+        const px = (x, y, w, h, color) => {
+          ctx.fillStyle = color;
+          ctx.fillRect(Math.round(x * u), Math.round(y * u), Math.ceil(w * u), Math.ceil(h * u));
+        };
+
+        if (iconKey === 'steve_crown') {
+          // Sunny Sky Backdrop
+          const grad = ctx.createLinearGradient(0, 0, 0, size);
+          grad.addColorStop(0, '#60a5fa');
+          grad.addColorStop(1, '#34d399');
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, size, size);
+
+          // Soft sparkles
+          px(1, 2, 1, 1, '#fef08a');
+          px(14, 3, 1, 1, '#ffffff');
+          px(2, 12, 1, 1, '#ffffff');
+
+          // Golden Pixel Crown on top (rows 1..4)
+          px(4, 2, 1, 2, '#f59e0b');
+          px(7, 1, 2, 3, '#facc15');
+          px(11, 2, 1, 2, '#f59e0b');
+          px(4, 3, 8, 2, '#facc15');
+          px(5, 3, 6, 1, '#fef08a');
+          px(5, 4, 1, 1, '#ef4444');
+          px(7.5, 4, 1, 1, '#22d3ee');
+          px(10, 4, 1, 1, '#ef4444');
+
+          // Steve Head Outline
+          px(2, 5, 12, 10, '#2b1d12');
+          // Skin
+          px(3, 6, 10, 8, '#f0ba90');
+          // Hair
+          px(3, 6, 10, 2, '#5c3a21');
+          px(3, 8, 1, 2, '#5c3a21');
+          px(12, 8, 1, 2, '#5c3a21');
+          px(4, 6, 3, 1, '#754b2c');
+
+          // Cute Shiny Eyes
+          px(4, 9, 2, 2, '#1f2937');
+          px(4, 9, 1, 1, '#ffffff');
+          px(10, 9, 2, 2, '#1f2937');
+          px(10, 9, 1, 1, '#ffffff');
+
+          // Rosy Cheeks
+          px(3.5, 11, 1.5, 1, '#fb7185');
+          px(11, 11, 1.5, 1, '#fb7185');
+
+          // Happy Smile
+          px(6, 11.5, 1, 1, '#5c3a21');
+          px(7, 12.2, 2, 0.9, '#5c3a21');
+          px(9, 11.5, 1, 1, '#5c3a21');
+
+          return canvas;
+        }
+
+        if (iconKey === 'creeper_flower') {
+          // Pastel Mint & Lemon Backdrop
+          const grad = ctx.createLinearGradient(0, 0, 0, size);
+          grad.addColorStop(0, '#d9f99d');
+          grad.addColorStop(1, '#4ade80');
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, size, size);
+
+          // Sprout & Flower on top
+          px(7.5, 3, 1, 2, '#15803d');
+          px(6, 3.5, 1.5, 1, '#22c55e');
+          px(7, 1, 2, 2, '#f43f5e');
+          px(6, 1.5, 4, 1, '#fb7185');
+          px(7.5, 1.5, 1, 1, '#fde047');
+
+          // Creeper Cute Head
+          px(2, 5, 12, 10, '#14532d');
+          px(3, 6, 10, 8, '#4ade80');
+          // Pixel texture patches
+          px(3, 6, 2, 2, '#86efac');
+          px(11, 6, 2, 2, '#22c55e');
+          px(10, 12, 3, 2, '#22c55e');
+          px(3, 12, 2, 2, '#86efac');
+
+          // Big Cute Eyes
+          px(4.5, 8.5, 2.2, 2.2, '#111827');
+          px(4.5, 8.5, 1, 1, '#ffffff');
+          px(9.3, 8.5, 2.2, 2.2, '#111827');
+          px(9.3, 8.5, 1, 1, '#ffffff');
+
+          // Rosy Pink Cheeks
+          px(3.5, 10.8, 1.6, 1, '#fda4af');
+          px(10.9, 10.8, 1.6, 1, '#fda4af');
+
+          // Cute Little Creeper Smile
+          px(6.5, 11.2, 3, 1, '#14532d');
+          px(6, 12, 1, 1, '#14532d');
+          px(9, 12, 1, 1, '#14532d');
+
+          return canvas;
+        }
+
+        if (iconKey === 'diamond_star') {
+          // Starry Night Sky Backdrop
+          const grad = ctx.createLinearGradient(0, 0, 0, size);
+          grad.addColorStop(0, '#1e3a8a');
+          grad.addColorStop(1, '#3b82f6');
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, size, size);
+
+          // Twinkling Pixel Stars
+          px(2, 2, 1, 1, '#fef08a');
+          px(13, 2, 1, 1, '#fde047');
+          px(13, 13, 1, 1, '#fef08a');
+          px(2, 12, 1, 1, '#ffffff');
+          px(11, 1, 1, 1, '#ffffff');
+
+          // Diamond Outer Silhouette
+          px(5, 2, 6, 1, '#083344');
+          px(3, 3, 10, 2, '#083344');
+          px(1, 5, 14, 5, '#083344');
+          px(3, 10, 10, 2, '#083344');
+          px(5, 12, 6, 2, '#083344');
+          px(7, 14, 2, 1, '#083344');
+
+          // Diamond Inner Bright Fill
+          px(5, 3, 6, 1, '#67e8f9');
+          px(3, 4, 10, 2, '#22d3ee');
+          px(2, 6, 12, 4, '#67e8f9');
+          px(4, 10, 8, 2, '#06b6d4');
+          px(6, 12, 4, 2, '#0891b2');
+
+          // Top shine highlight
+          px(5, 4, 3, 1, '#ecfeff');
+          px(3, 6, 2, 2, '#cffafe');
+
+          // Cute Kawaii Face on Diamond
+          px(5, 7.5, 1.8, 1.8, '#0f172a');
+          px(5, 7.5, 0.8, 0.8, '#ffffff');
+          px(9.2, 7.5, 1.8, 1.8, '#0f172a');
+          px(9.2, 7.5, 0.8, 0.8, '#ffffff');
+          px(4, 9.5, 1.4, 0.9, '#f472b6');
+          px(10.6, 9.5, 1.4, 0.9, '#f472b6');
+          px(7, 9.5, 2, 0.8, '#0f172a');
+
+          return canvas;
+        }
+
+        // Default: 'grass_cute' (Adorable Smiling Minecraft Grass Block + Golden Star)
+        const grad = ctx.createLinearGradient(0, 0, 0, size);
+        grad.addColorStop(0, '#7dd3fc');
+        grad.addColorStop(1, '#bae6fd');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, size, size);
+
+        // Fluffy Pixel Clouds
+        px(1, 2, 4, 1.5, '#ffffff');
+        px(2, 1, 2, 1, '#ffffff');
+        px(11, 2.5, 4, 1.5, '#ffffff');
+
+        // Cute Grass Block Outline
+        px(2, 4, 12, 11, '#26170b');
+
+        // Dirt Lower Part
+        px(3, 8, 10, 6, '#8a5a32');
+        px(4, 9, 1, 1, '#6b4221');
+        px(11, 12, 1, 1, '#6b4221');
+        px(3, 13, 2, 1, '#754925');
+        px(10, 9, 2, 1, '#a36e42');
+
+        // Lush Grass Top & Dripping Edge
+        px(3, 5, 10, 3, '#5ea832');
+        px(3, 5, 10, 1, '#84db4b');
+        px(4, 6, 3, 1, '#73cc3d');
+        px(3, 8, 2, 1, '#5ea832');
+        px(6, 8, 3, 1.4, '#4e9128');
+        px(11, 8, 2, 1, '#5ea832');
+
+        // Cute Kawaii Eyes on the Block
+        px(4.5, 10, 2, 2, '#1c1917');
+        px(4.5, 10, 0.9, 0.9, '#ffffff');
+        px(9.5, 10, 2, 2, '#1c1917');
+        px(9.5, 10, 0.9, 0.9, '#ffffff');
+
+        // Rosy Pink Blush Cheeks
+        px(3.5, 12, 1.5, 1, '#fb7185');
+        px(11, 12, 1.5, 1, '#fb7185');
+
+        // Sweet Smile
+        px(6.8, 12, 2.4, 0.9, '#26170b');
+        px(6.3, 11.4, 0.8, 0.8, '#26170b');
+        px(8.9, 11.4, 0.8, 0.8, '#26170b');
+
+        // Shiny Golden Quest Star at Top-Right Corner
+        px(11.5, 1, 2, 4, '#f59e0b');
+        px(10.5, 2, 4, 2, '#f59e0b');
+        px(12, 1.5, 1, 3, '#fde047');
+        px(11, 2.5, 3, 1, '#fde047');
+        px(12, 2.5, 1, 1, '#ffffff');
+
+        return canvas;
+      }
+
+      function applyCuteAppIcon(iconKey, forceDynamic = false) {
+        const key = iconKey || 'grass_cute';
+        const canvas = drawCuteAppIconCanvas(key, 512);
+        const dataUrl = canvas.toDataURL('image/png');
+
+        const faviconEl = document.getElementById('faviconIcon');
+        const appleIconEl = document.getElementById('appleTouchIcon');
+        const manifestEl = document.getElementById('appManifestLink');
+
+        if (faviconEl) faviconEl.href = dataUrl;
+        if (appleIconEl && (!hasStaticIconFile || forceDynamic)) {
+          appleIconEl.href = dataUrl;
+        }
+
+        // Dynamic Web App Manifest for Android / Chrome / PWA Home Screen
+        try {
+          if (manifestBlobUrl) URL.revokeObjectURL(manifestBlobUrl);
+          const manifestObj = {
+            name: '일일 퀘스트',
+            short_name: '일일 퀘스트',
+            start_url: window.location.href,
+            display: 'standalone',
+            orientation: 'landscape',
+            background_color: '#5b3b22',
+            theme_color: '#5ea832',
+            icons: [
+              {
+                src: hasStaticIconFile && !forceDynamic ? 'apple-touch-icon.png' : dataUrl,
+                sizes: '512x512',
+                type: 'image/png',
+                purpose: 'any maskable'
+              }
+            ]
+          };
+          const blob = new Blob([JSON.stringify(manifestObj)], { type: 'application/manifest+json' });
+          manifestBlobUrl = URL.createObjectURL(blob);
+          if (manifestEl) manifestEl.href = manifestBlobUrl;
+        } catch (e) {
+          // Ignore manifest blob issues on restricted contexts
+        }
+      }
+
+      function downloadSelectedAppIconPng() {
+        const key = (state.settings && state.settings.appIconKey) || 'grass_cute';
+        const canvas = drawCuteAppIconCanvas(key, 512);
+        const link = document.createElement('a');
+        link.download = 'apple-touch-icon.png';
+        link.href = canvas.toDataURL('image/png');
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        playSound('praise');
+        showToast('📥 apple-touch-icon.png 저장 완료! 깃허브 같은 폴더에 올려주세요.', 'success');
+      }
+
+      function detectStaticGitHubIcon() {
+        // Apply immediate dynamic icon first so there's zero broken icon flash
+        applyCuteAppIcon(state.settings.appIconKey, true);
+        if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
+          fetch('./apple-touch-icon.png', { method: 'HEAD' })
+            .then(res => {
+              if (res.ok) {
+                hasStaticIconFile = true;
+                const appleIconEl = document.getElementById('appleTouchIcon');
+                if (appleIconEl) appleIconEl.href = './apple-touch-icon.png';
+              }
+            })
+            .catch(() => {
+              hasStaticIconFile = false;
+            });
         }
       }
 
@@ -1378,7 +1704,6 @@
 
         const type = detectIconType(task);
         const svgs = {
-          // Diamond Gem (플라토)
           plato: `
             <svg class="w-12 h-12 sm:w-14 sm:h-14 shrink-0 pixel-art" viewBox="0 0 16 16" aria-hidden="true">
               <rect x="5" y="2" width="6" height="2" fill="#18788a"/>
@@ -1390,7 +1715,6 @@
               <rect x="4" y="6" width="2" height="3" fill="#ffffff"/>
               <rect x="10" y="7" width="2" height="2" fill="#1da5b8"/>
             </svg>`,
-          // Enchanted Book (세토독)
           setodok: `
             <svg class="w-12 h-12 sm:w-14 sm:h-14 shrink-0 pixel-art" viewBox="0 0 16 16" aria-hidden="true">
               <rect x="2" y="2" width="11" height="12" fill="#5e2196"/>
@@ -1402,7 +1726,6 @@
               <rect x="7" y="9" width="1" height="1" fill="#ffffff"/>
               <rect x="2" y="2" width="12" height="12" fill="none" stroke="#280b42" stroke-width="1"/>
             </svg>`,
-          // 4-Color Puzzle Cube (팩토)
           facto: `
             <svg class="w-12 h-12 sm:w-14 sm:h-14 shrink-0 pixel-art" viewBox="0 0 16 16" aria-hidden="true">
               <rect x="2" y="2" width="6" height="6" fill="#ef4444"/>
@@ -1417,7 +1740,6 @@
               <rect x="7" y="2" width="2" height="12" fill="#1b1b1b"/>
               <rect x="2" y="7" width="12" height="2" fill="#1b1b1b"/>
             </svg>`,
-          // Scroll (한자)
           hanja: `
             <svg class="w-12 h-12 sm:w-14 sm:h-14 shrink-0 pixel-art" viewBox="0 0 16 16" aria-hidden="true">
               <rect x="2" y="2" width="12" height="2" fill="#7c4a21"/>
@@ -1431,7 +1753,6 @@
               <rect x="1" y="12" width="1" height="2" fill="#f5c518"/>
               <rect x="14" y="12" width="1" height="2" fill="#f5c518"/>
             </svg>`,
-          // Emerald Math Block (원리셈)
           wonrisem: `
             <svg class="w-12 h-12 sm:w-14 sm:h-14 shrink-0 pixel-art" viewBox="0 0 16 16" aria-hidden="true">
               <rect x="2" y="2" width="12" height="12" fill="#15a84b"/>
@@ -1440,7 +1761,6 @@
               <rect x="4" y="7" width="8" height="2" fill="#ffffff"/>
               <rect x="2" y="2" width="12" height="12" fill="none" stroke="#0b401e" stroke-width="1"/>
             </svg>`,
-          // Castle Stone Gate (리딩게이트)
           readinggate: `
             <svg class="w-12 h-12 sm:w-14 sm:h-14 shrink-0 pixel-art" viewBox="0 0 16 16" aria-hidden="true">
               <rect x="1" y="3" width="3" height="11" fill="#8b8f94"/>
@@ -1452,7 +1772,6 @@
               <rect x="7" y="8" width="2" height="6" fill="#2e1d0f"/>
               <rect x="6" y="4" width="4" height="1" fill="#f5c518"/>
             </svg>`,
-          // Redstone TV (영어영상 30분)
           engvideo: `
             <svg class="w-12 h-12 sm:w-14 sm:h-14 shrink-0 pixel-art" viewBox="0 0 16 16" aria-hidden="true">
               <rect x="4" y="1" width="2" height="2" fill="#6b7280"/>
@@ -1464,7 +1783,6 @@
               <rect x="4" y="13" width="8" height="2" fill="#4b5563"/>
               <rect x="1" y="3" width="14" height="10" fill="none" stroke="#450a0a" stroke-width="1"/>
             </svg>`,
-          // Feather Quill & Book (방과후 영어 숙제)
           engschool: `
             <svg class="w-12 h-12 sm:w-14 sm:h-14 shrink-0 pixel-art" viewBox="0 0 16 16" aria-hidden="true">
               <rect x="2" y="4" width="9" height="10" fill="#2563eb"/>
@@ -1476,7 +1794,6 @@
               <rect x="8" y="8" width="2" height="2" fill="#1f2937"/>
               <rect x="2" y="4" width="9" height="10" fill="none" stroke="#1e3a8a" stroke-width="1"/>
             </svg>`,
-          // Default Golden Star Block
           default: `
             <svg class="w-12 h-12 sm:w-14 sm:h-14 shrink-0 pixel-art" viewBox="0 0 16 16" aria-hidden="true">
               <rect x="2" y="2" width="12" height="12" fill="#d97706"/>
@@ -1495,7 +1812,6 @@
       // ==========================================================
       function getCharacterSvg(dayKey) {
         if (dayKey === 'tue') {
-          // Tuesday: Alex (Orange hair, green tunic)
           return `
             <svg class="w-full h-full pixel-art overflow-visible" viewBox="0 0 64 68" aria-label="알렉스">
               <g class="mc-char-root">
@@ -1534,7 +1850,6 @@
         }
 
         if (dayKey === 'wed') {
-          // Wednesday: Creeper (Classic 4-legged green pixel Creeper)
           return `
             <svg class="w-full h-full pixel-art overflow-visible" viewBox="0 0 64 68" aria-label="크리퍼">
               <g class="mc-char-root">
@@ -1568,7 +1883,6 @@
         }
 
         if (dayKey === 'thu') {
-          // Thursday: Enderman (Sleek black, glowing magenta eyes)
           return `
             <svg class="w-full h-full pixel-art overflow-visible" viewBox="0 0 64 68" aria-label="엔더맨">
               <g class="mc-char-root">
@@ -1598,7 +1912,6 @@
         }
 
         if (dayKey === 'fri') {
-          // Friday: Diamond Armor Knight
           return `
             <svg class="w-full h-full pixel-art overflow-visible" viewBox="0 0 64 68" aria-label="다이아몬드 기사">
               <g class="mc-char-root">
@@ -1814,7 +2127,6 @@
       // 6. QUEST LOGIC, QUOTA PROTECTION & PRAISE EXEMPTION
       // ==========================================================
       function getTasksForDay(dayKey) {
-        // Order: Day-specific non-English -> Daily non-English -> English mandatory
         return state.tasks
           .filter(t => Array.isArray(t.days) && t.days.includes(dayKey))
           .sort((a, b) => {
@@ -2019,7 +2331,6 @@
         const rec = currentRecommendedVideo;
         if (!rec) return;
 
-        // Day Complete Modal card
         const elCompEmoji = document.getElementById('recCompleteEmoji');
         const elCompTag = document.getElementById('recCompleteTag');
         const elCompTitle = document.getElementById('recCompleteTitle');
@@ -2031,7 +2342,6 @@
           elCompBtnTxt.textContent = `추천 영상 보러 가기 (${state.settings.freeVideoMinutes}분 시작)`;
         }
 
-        // Active Timer Modal card
         const elTimerEmoji = document.getElementById('recTimerEmoji');
         const elTimerTag = document.getElementById('recTimerTag');
         const elTimerTitle = document.getElementById('recTimerTitle');
@@ -2169,7 +2479,6 @@
         const miniPill = document.getElementById('btnMiniTimerPill');
         const miniText = document.getElementById('miniTimerText');
 
-        // Phase 1: Main watch period (e.g., 0 ~ 30 min)
         if (now < t.watchEndTime) {
           const remainSec = (t.watchEndTime - now) / 1000;
           const pct = Math.max(0, Math.min(100, (remainSec / t.watchDurationSec) * 100));
@@ -2190,7 +2499,6 @@
           return;
         }
 
-        // Phase 2: Warning Grace Period (30 min ~ 35 min)
         if (now < t.finalEndTime) {
           if (!t.warningShownAt) {
             t.warningShownAt = now;
@@ -2198,7 +2506,6 @@
             playSound('warn');
           }
 
-          // Show small popup for exactly warnPopupSec (20s real / 5s test), then auto-hide
           const warnElapsedSec = (now - t.warningShownAt) / 1000;
           const warnRemainSec = Math.ceil(t.warnPopupSec - warnElapsedSec);
           const warnPopup = document.getElementById('warningPopup');
@@ -2228,7 +2535,6 @@
           return;
         }
 
-        // Phase 3: Final Overtime Full-Screen Blocking Modal (35 min+)
         hideWarningPopup();
         miniPill.classList.add('hidden');
         document.getElementById('timerModal').classList.add('hidden');
@@ -2401,7 +2707,6 @@
         const tasks = getTasksForDay(state.selectedDay);
         const grid = document.getElementById('dailyQuestGrid');
 
-        // Enable scroll only if parent added more than 8 tasks on a single day
         if (tasks.length > 8) {
           grid.classList.remove('overflow-hidden', 'auto-rows-fr');
           grid.classList.add('overflow-y-auto', 'mc-scroll');
@@ -2436,7 +2741,6 @@
 
           const titleClass = getDynamicTitleClass(task.name);
 
-          // Small status pill under title
           let metaPill = '';
           if (task.isEnglish) {
             metaPill = `<span class="inline-flex items-center gap-0.5 text-[11px] font-bold px-2 py-0.5 rounded-md bg-blue-100 text-blue-900 border border-blue-300">🔒 영어필수</span>`;
@@ -2451,7 +2755,6 @@
               </span>`;
           }
 
-          // Right action button (Exempt / Restore / Done badge)
           let actionHtml = '';
           if (isExempt) {
             actionHtml = `
@@ -2495,7 +2798,6 @@
             </div>`;
         }).join('');
 
-        // Bind card clicks
         grid.querySelectorAll('.mc-task-card').forEach(card => {
           card.addEventListener('click', (e) => {
             if (e.target.closest('button')) return;
@@ -2531,7 +2833,6 @@
         const modal = document.getElementById('weeklyModal');
         if (modal.classList.contains('hidden')) return;
 
-        // Quota Chips
         const chipsWrap = document.getElementById('weeklyQuotaChips');
         chipsWrap.innerHTML = state.tasks.map(t => {
           const st = getTaskWeeklyStats(t);
@@ -2550,7 +2851,6 @@
             </div>`;
         }).join('');
 
-        // 5-Day Columns
         const board = document.getElementById('weeklyBoardGrid');
         board.innerHTML = DAYS.map(d => {
           const tasks = getTasksForDay(d.key);
@@ -2604,9 +2904,46 @@
         });
       }
 
+      function renderIconPickerGrid() {
+        const grid = document.getElementById('iconPickerGrid');
+        if (!grid) return;
+
+        const selectedKey = (state.settings && state.settings.appIconKey) || 'grass_cute';
+        grid.innerHTML = CUTE_APP_ICONS.map(item => {
+          const isSelected = item.key === selectedKey;
+          const previewUrl = drawCuteAppIconCanvas(item.key, 192).toDataURL('image/png');
+          return `
+            <button data-icon-key="${item.key}" class="icon-choice-btn rounded-xl p-2.5 border-3 transition flex flex-col items-center gap-1.5 text-center ${
+              isSelected
+                ? 'bg-amber-500/20 border-amber-400 ring-2 ring-amber-300'
+                : 'bg-black/35 border-white/15 hover:border-white/40'
+            }" style="border-width: 3px;">
+              <img src="${previewUrl}" alt="${escapeHtml(item.name)}" class="w-16 h-16 rounded-2xl shadow-lg pixel-art border-2 border-black/40" />
+              <div class="text-xs font-black ${isSelected ? 'text-amber-300' : 'text-white'}">
+                ${isSelected ? '✅ ' : ''}${escapeHtml(item.name)}
+              </div>
+              <div class="text-[10px] text-stone-300 leading-tight">${escapeHtml(item.desc)}</div>
+            </button>`;
+        }).join('');
+
+        grid.querySelectorAll('.icon-choice-btn').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const key = btn.getAttribute('data-icon-key');
+            state.settings.appIconKey = key;
+            applyCuteAppIcon(key, true);
+            saveState();
+            playSound('check');
+            renderIconPickerGrid();
+            showToast('귀여운 앱 아이콘으로 변경했어요! 다운로드 후 깃허브에 올리면 패드 홈화면에 뜹니다.', 'success');
+          });
+        });
+      }
+
       function renderSettingsModal() {
         const modal = document.getElementById('settingsModal');
         if (modal.classList.contains('hidden')) return;
+
+        renderIconPickerGrid();
 
         document.getElementById('inputFreeVideoMin').value = state.settings.freeVideoMinutes;
         document.getElementById('inputWarningMin').value = state.settings.warningMinutes;
@@ -2743,7 +3080,7 @@
           el.style.opacity = '0';
           el.style.transform = 'translateY(8px)';
           setTimeout(() => el.remove(), 320);
-        }, 2600);
+        }, 2800);
       }
 
       function spawnConfetti() {
@@ -2853,6 +3190,9 @@
           document.getElementById('settingsModal').classList.add('hidden');
         });
 
+        // App Icon Download button
+        document.getElementById('btnDownloadAppIcon').addEventListener('click', downloadSelectedAppIconPng);
+
         // Praise buttons
         document.getElementById('btnPraisePlus').addEventListener('click', () => handlePraiseDelta(1));
         document.getElementById('btnPraiseMinus').addEventListener('click', () => handlePraiseDelta(-1));
@@ -2944,7 +3284,11 @@
           const freeMin = Math.max(1, Math.min(180, Number(document.getElementById('inputFreeVideoMin').value) || 30));
           const warnMin = Math.max(1, Math.min(30, Number(document.getElementById('inputWarningMin').value) || 5));
           const lockMin = Math.max(1, Math.min(30, Number(document.getElementById('inputLockWaitMin').value) || 5));
-          state.settings = { freeVideoMinutes: freeMin, warningMinutes: warnMin, lockWaitMinutes: lockMin };
+          state.settings = Object.assign({}, state.settings, {
+            freeVideoMinutes: freeMin,
+            warningMinutes: warnMin,
+            lockWaitMinutes: lockMin
+          });
           saveState();
           renderAll();
           playSound('check');
@@ -3054,6 +3398,7 @@
               stopFreeVideoTimer();
               state = createDefaultState();
               hideCharacterStage();
+              applyCuteAppIcon(state.settings.appIconKey, true);
               saveState();
               renderAll();
               showToast('모든 설정이 초기값으로 복원되었습니다.', 'info');
@@ -3083,6 +3428,7 @@
       // 12. APP INITIALIZATION
       // ==========================================================
       window.addEventListener('load', () => {
+        detectStaticGitHubIcon();
         bindEvents();
         pickRandomRecommendedVideo(false);
         renderRecommendedVideoCards();
